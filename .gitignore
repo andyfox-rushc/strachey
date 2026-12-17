@@ -22,3 +22,4 @@ formal/.lake/
 platform/*/build/
 platform/*/out/
 platform/*/vbuild/
+platform/ac701/out-*/

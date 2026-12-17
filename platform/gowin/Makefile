@@ -7,7 +7,8 @@ ROOT   := $(abspath ../..)
 RTL    := $(ROOT)/rtl
 ENGINE := $(RTL)/engine/strachey_engine.v $(RTL)/engine/strachey_core.v $(RTL)/engine/strachey_codebank.v $(RTL)/engine/strachey_alu.v \
           $(RTL)/engine/strachey_div.v $(RTL)/engine/strachey_hash.v
-SYSTEM := $(RTL)/strachey_engine_system.v $(RTL)/link/strachey_uart_bridge.v $(ENGINE)
+SYSTEM := $(RTL)/strachey_engine_system.v $(RTL)/link/strachey_uart.v $(RTL)/link/strachey_uart_bridge.v \
+          $(RTL)/link/strachey_bus_arb.v $(ENGINE)
 CELLS  := $(shell yosys-config --datdir)/gowin/cells_sim.v
 LIB    := $(ROOT)/cpp/build/libstrachey.a
 SIZES  := -set NCORES 1 -set CA 9 -set RA 9 -set JA 9 -set SA 9 -set OA 8 -set HA 8 -set AA 6 -set TA 6 -set XA 6
@@ -28,10 +29,12 @@ $(BUILD)/engine_net.v: $(ENGINE)
 	  chparam $(SIZES) strachey_engine; synth_gowin -top strachey_engine; \
 	  tee -o $(BUILD)/engine_stat.txt stat; write_verilog -noattr $@"
 $(BUILD)/engine_netsim: $(BUILD)/engine_net.v bsram_sim.v $(ROOT)/platform/verilator/engine_sim.cpp $(LIB)
+	rm -f $(BUILD)/obj_net/engine_netsim    # Verilator's make does not see $(LIB): force the link
 	verilator -O2 --x-assign fast --x-initial fast -Wno-fatal -Wno-lint -Wno-style --no-timing \
+	  -MAKEFLAGS "CFG_CXXFLAGS_STD_NEWEST=-std=c++20 OBJCACHE=" \
 	  --cc --exe --build -j 4 --top-module strachey_engine --Mdir $(BUILD)/obj_net \
 	  -CFLAGS "-std=c++20 -O2 -I$(ROOT)/cpp/include" -LDFLAGS "$(LIB) -pthread" -o engine_netsim \
-	  $(BUILD)/engine_net.v $(CELLS) bsram_sim.v $(ROOT)/platform/verilator/engine_sim.cpp
+	  bsram_sim.v $(BUILD)/engine_net.v $(CELLS) $(ROOT)/platform/verilator/engine_sim.cpp
 	cp $(BUILD)/obj_net/engine_netsim $@
 
 clean:

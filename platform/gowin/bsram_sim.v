@@ -1,5 +1,5 @@
 // Behavioural models of the Gowin 18 Kbit block RAMs that Yosys's synth_gowin emits
-// (SDPX9B: semi-dual port, DPX9B: true dual port). Yosys ships only timing black boxes for
+// (SDPX9B: semi-dual port, DPX9B: true dual port, SPX9: single port). Yosys ships only timing black boxes for
 // them, so the gate-level simulation of the Gowin netlist (platform/gowin, `make netsim`)
 // uses these.
 //
@@ -206,6 +206,100 @@ module DPX9B (CLKA, CEA, WREA, OCEA, RESETA, ADA, DIA, DOA, BLKSELA,
                 if (!WREB || WRITE_MODE1 == 2'b10) DOB[9*i +: 9] <= (i < UB) ? mem[ab + i] : 9'd0;
                 else if (WRITE_MODE1 == 2'b01) DOB[9*i +: 9] <= (i < UB) ? DIB[9*i +: 9] : 9'd0;
             if (WREB) for (i = 0; i < UB; i = i + 1) mem[ab + i] <= DIB[9*i +: 9];
+        end
+    end
+endmodule
+
+// SPX9: one read/write port (Yosys's cells_sim.v has only a black box for it, so this file comes
+// first on the command line: Verilator keeps the first of two definitions). It serves the engine's shared code bank when a bank has one core.
+module SPX9 (DO, DI, BLKSEL, AD, WRE, CLK, CE, OCE, RESET);
+    parameter READ_MODE = 1'b0;
+    parameter WRITE_MODE = 2'b00;
+    parameter BIT_WIDTH = 36;
+    parameter BLK_SEL = 3'b000;
+    parameter RESET_MODE = "SYNC";
+    parameter [287:0] INIT_RAM_00 = 288'd0;
+    parameter [287:0] INIT_RAM_01 = 288'd0;
+    parameter [287:0] INIT_RAM_02 = 288'd0;
+    parameter [287:0] INIT_RAM_03 = 288'd0;
+    parameter [287:0] INIT_RAM_04 = 288'd0;
+    parameter [287:0] INIT_RAM_05 = 288'd0;
+    parameter [287:0] INIT_RAM_06 = 288'd0;
+    parameter [287:0] INIT_RAM_07 = 288'd0;
+    parameter [287:0] INIT_RAM_08 = 288'd0;
+    parameter [287:0] INIT_RAM_09 = 288'd0;
+    parameter [287:0] INIT_RAM_0A = 288'd0;
+    parameter [287:0] INIT_RAM_0B = 288'd0;
+    parameter [287:0] INIT_RAM_0C = 288'd0;
+    parameter [287:0] INIT_RAM_0D = 288'd0;
+    parameter [287:0] INIT_RAM_0E = 288'd0;
+    parameter [287:0] INIT_RAM_0F = 288'd0;
+    parameter [287:0] INIT_RAM_10 = 288'd0;
+    parameter [287:0] INIT_RAM_11 = 288'd0;
+    parameter [287:0] INIT_RAM_12 = 288'd0;
+    parameter [287:0] INIT_RAM_13 = 288'd0;
+    parameter [287:0] INIT_RAM_14 = 288'd0;
+    parameter [287:0] INIT_RAM_15 = 288'd0;
+    parameter [287:0] INIT_RAM_16 = 288'd0;
+    parameter [287:0] INIT_RAM_17 = 288'd0;
+    parameter [287:0] INIT_RAM_18 = 288'd0;
+    parameter [287:0] INIT_RAM_19 = 288'd0;
+    parameter [287:0] INIT_RAM_1A = 288'd0;
+    parameter [287:0] INIT_RAM_1B = 288'd0;
+    parameter [287:0] INIT_RAM_1C = 288'd0;
+    parameter [287:0] INIT_RAM_1D = 288'd0;
+    parameter [287:0] INIT_RAM_1E = 288'd0;
+    parameter [287:0] INIT_RAM_1F = 288'd0;
+    parameter [287:0] INIT_RAM_20 = 288'd0;
+    parameter [287:0] INIT_RAM_21 = 288'd0;
+    parameter [287:0] INIT_RAM_22 = 288'd0;
+    parameter [287:0] INIT_RAM_23 = 288'd0;
+    parameter [287:0] INIT_RAM_24 = 288'd0;
+    parameter [287:0] INIT_RAM_25 = 288'd0;
+    parameter [287:0] INIT_RAM_26 = 288'd0;
+    parameter [287:0] INIT_RAM_27 = 288'd0;
+    parameter [287:0] INIT_RAM_28 = 288'd0;
+    parameter [287:0] INIT_RAM_29 = 288'd0;
+    parameter [287:0] INIT_RAM_2A = 288'd0;
+    parameter [287:0] INIT_RAM_2B = 288'd0;
+    parameter [287:0] INIT_RAM_2C = 288'd0;
+    parameter [287:0] INIT_RAM_2D = 288'd0;
+    parameter [287:0] INIT_RAM_2E = 288'd0;
+    parameter [287:0] INIT_RAM_2F = 288'd0;
+    parameter [287:0] INIT_RAM_30 = 288'd0;
+    parameter [287:0] INIT_RAM_31 = 288'd0;
+    parameter [287:0] INIT_RAM_32 = 288'd0;
+    parameter [287:0] INIT_RAM_33 = 288'd0;
+    parameter [287:0] INIT_RAM_34 = 288'd0;
+    parameter [287:0] INIT_RAM_35 = 288'd0;
+    parameter [287:0] INIT_RAM_36 = 288'd0;
+    parameter [287:0] INIT_RAM_37 = 288'd0;
+    parameter [287:0] INIT_RAM_38 = 288'd0;
+    parameter [287:0] INIT_RAM_39 = 288'd0;
+    parameter [287:0] INIT_RAM_3A = 288'd0;
+    parameter [287:0] INIT_RAM_3B = 288'd0;
+    parameter [287:0] INIT_RAM_3C = 288'd0;
+    parameter [287:0] INIT_RAM_3D = 288'd0;
+    parameter [287:0] INIT_RAM_3E = 288'd0;
+    parameter [287:0] INIT_RAM_3F = 288'd0;
+    output reg [35:0] DO;
+    input [35:0] DI;
+    input [2:0] BLKSEL;
+    input [13:0] AD;
+    input WRE, CLK, CE, OCE, RESET;
+
+    reg [8:0] mem [0:2047];
+    localparam L = BIT_WIDTH == 36 ? 5 : BIT_WIDTH == 18 ? 4 : 3;
+    localparam U = BIT_WIDTH / 9;
+    wire [10:0] a = (AD >> L) * U;
+    integer i;
+    always @(posedge CLK) begin
+        if (RESET) DO <= 36'd0;
+        else if (CE) begin
+            for (i = 0; i < 4; i = i + 1)
+                if (!WRE || WRITE_MODE == 2'b10) DO[9*i +: 9] <= (i < U) ? mem[a + i] : 9'd0;
+                else if (WRITE_MODE == 2'b01) DO[9*i +: 9] <= (i < U) ? DI[9*i +: 9] : 9'd0;
+            if (WRE) for (i = 0; i < U; i = i + 1) mem[a + i] <= DI[9*i +: 9];
         end
     end
 endmodule
