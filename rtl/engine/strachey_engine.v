@@ -176,13 +176,18 @@ module strachey_engine #(
     end
 
     // ------------------------------------------------------------ controller
-    localparam [4:0] E_IDLE = 0, E_INIT = 1, E_INIT1 = 2, E_LANE = 3, E_LANE1 = 4, E_LANE2 = 5,
-                     E_SYNC = 6, E_STIM4 = 7, E_GO = 8, E_RUN = 9, E_COMMIT = 10, E_COMMIT1 = 11,
-                     E_OUT = 12, E_OUT1 = 13, E_OUT2 = 14, E_COPY = 15, E_NEXT = 16, E_FAIL = 17,
-                     E_WAIT = 18, E_FREC = 19, E_FSCAN = 20, E_COPY1 = 21, E_DRAIN = 22, E_FWAIT = 23;
-    reg [4:0]  es, eret;
+    localparam [4:0] E_IDLE = 0, E_INIT = 1, E_LANE = 3, E_LANE1 = 4, E_LANE2 = 5,
+                     E_SYNC = 6, E_STIM4 = 7, E_GO = 8, E_RUN = 9, E_COMMIT = 10,
+                     E_OUT = 12, E_OUT1 = 13, E_COPY = 15, E_NEXT = 16, E_FAIL = 17,
+                     E_FREC = 19, E_FSCAN = 20, E_DRAIN = 22, E_FWAIT = 23;
+    reg [4:0]  es;
     reg [63:0] i;          // loop index
     reg [63:0] tmp;
+    // the copies between ticks are streamed, one word a cycle: an address issued in cycle c
+    // (index i) gives its data in cycle c+2 (c+4 for outputs, two reads in a row)
+    reg [3:0]    sq_v;                   // bit k: a word was issued k+1 cycles ago
+    reg [63:0]   sq_a1, sq_a2, sq_a3, sq_a4;
+    reg [CB-1:0] own_p1, own_p2;
     // The core with the first failure (lowest instance id; the lowest core on a tie) is found
     // by a scan over the cores, one a cycle, once they are all done: their failure outputs are
     // stable then, and a scan keeps an NCORES-way comparison chain out of the clock period.
@@ -215,7 +220,7 @@ module strachey_engine #(
         if (running) cycles <= cycles + 1'b1;
         if (rst) begin
             es <= E_IDLE; running <= 1'b0; done_flag <= 1'b0; failed <= 1'b0; hold <= 1'b0; stop_req <= 1'b0;
-            bs <= B_IDLE; fold_pend <= 1'b0;
+            bs <= B_IDLE; fold_pend <= 1'b0; sq_v <= 4'd0;
             tick <= 64'd0; lane <= 64'd0; checksum <= 64'd0;
         end else case (es)
         E_IDLE:
@@ -229,13 +234,14 @@ module strachey_engine #(
                     i <= 64'd0; es <= E_LANE;
                 end
             end
-        E_WAIT: es <= eret;
         // ---- state := initial values (registers only; inputs are drawn each tick)
-        E_INIT: if (i == nstate) begin i <= 64'd0; es <= E_LANE; end
-                else begin m_sa <= i[SA-1:0]; eret <= E_INIT1; es <= E_WAIT; end
-        E_INIT1: begin
-            c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, i[SA-1:0]}; c_wdata <= init_q; c_wmask <= {NCORES{1'b1}};
-            i <= i + 1'b1; es <= E_INIT;
+        E_INIT: begin
+            if (i < nstate) begin m_sa <= i[SA-1:0]; i <= i + 1'b1; end
+            sq_v <= {sq_v[2:0], i < nstate}; sq_a1 <= i; sq_a2 <= sq_a1;
+            if (sq_v[1]) begin
+                c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, sq_a2[SA-1:0]}; c_wdata <= init_q; c_wmask <= {NCORES{1'b1}};
+            end
+            if (i >= nstate && sq_v[1:0] == 2'b00) begin sq_v <= 4'd0; i <= 64'd0; es <= E_LANE; end
         end
         // ---- the lane's tables: lin[k] = H(k, lane), lout[k] = H(k, lane ^ 5157h); the unit is idle
         E_LANE: if (i >= nin && i >= nout) begin
@@ -253,11 +259,13 @@ module strachey_engine #(
         end
         // ---- before a tick: the unit has drawn its stimulus; copy it into the state
         E_SYNC: if (b_idle) begin i <= 64'd0; es <= hold ? E_GO : E_COPY; end
-        E_COPY: if (i == nin) es <= E_GO;
-                else begin sb_ra <= i[XA-1:0]; eret <= E_COPY1; es <= E_WAIT; end
-        E_COPY1: begin
-            c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, i[SA-1:0]}; c_wdata <= sb_q; c_wmask <= {NCORES{1'b1}};
-            i <= i + 1'b1; es <= E_COPY;
+        E_COPY: begin
+            if (i < nin) begin sb_ra <= i[XA-1:0]; i <= i + 1'b1; end
+            sq_v <= {sq_v[2:0], i < nin}; sq_a1 <= i; sq_a2 <= sq_a1;
+            if (sq_v[1]) begin
+                c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, sq_a2[SA-1:0]}; c_wdata <= sb_q; c_wmask <= {NCORES{1'b1}};
+            end
+            if (i >= nin && sq_v[1:0] == 2'b00) begin sq_v <= 4'd0; es <= E_GO; end
         end
         // ---- one parallel tick; meanwhile the unit folds the last tick's outputs and draws the next
         // tick's stimulus (if the next tick is in this lane)
@@ -290,21 +298,26 @@ module strachey_engine #(
         end
         // ---- copy the outputs into outv_m (the unit folds them during the next tick); the unit
         // must be idle, as it reads outv_m
-        E_OUT: if (!b_idle) ;
-               else if (i == nout) begin fold_pend <= 1'b1; fold_t <= tick; i <= nin; es <= E_COMMIT; end
-               else begin m_xa <= i[XA-1:0]; eret <= E_OUT1; es <= E_WAIT; end
-        E_OUT1: begin o_ra <= outt_q[16 +: OA]; eret <= E_OUT2; es <= E_WAIT; end
-        E_OUT2: begin
-            ov_we <= 1'b1; ov_wa <= i[XA-1:0]; ov_d <= c_o[64*outt_q[CB-1:0] +: 64];
-            i <= i + 1'b1; es <= E_OUT;
+        E_OUT: if (b_idle) es <= E_OUT1;
+        E_OUT1: begin
+            if (i < nout) begin m_xa <= i[XA-1:0]; i <= i + 1'b1; end
+            sq_v <= {sq_v[2:0], i < nout}; sq_a1 <= i; sq_a2 <= sq_a1; sq_a3 <= sq_a2; sq_a4 <= sq_a3;
+            if (sq_v[1]) o_ra <= outt_q[16 +: OA];                  // the output's slot and owner
+            own_p1 <= outt_q[CB-1:0]; own_p2 <= own_p1;
+            if (sq_v[3]) begin ov_we <= 1'b1; ov_wa <= sq_a4[XA-1:0]; ov_d <= c_o[64*own_p2 +: 64]; end
+            if (i >= nout && sq_v == 4'd0) begin
+                fold_pend <= 1'b1; fold_t <= tick; i <= nin; es <= E_COMMIT;
+            end
         end
         // ---- commit: broadcast each register's next value from its owner
-        E_COMMIT: if (i == nstate) es <= E_NEXT;
-                  else begin m_sa <= i[SA-1:0]; n_ra <= i[SA-1:0]; eret <= E_COMMIT1; es <= E_WAIT; end
-        E_COMMIT1: begin
-            c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, i[SA-1:0]}; c_wmask <= {NCORES{1'b1}};
-            c_wdata <= c_n[64*own_q +: 64];
-            i <= i + 1'b1; es <= E_COMMIT;
+        E_COMMIT: begin
+            if (i < nstate) begin m_sa <= i[SA-1:0]; n_ra <= i[SA-1:0]; i <= i + 1'b1; end
+            sq_v <= {sq_v[2:0], i < nstate}; sq_a1 <= i; sq_a2 <= sq_a1;
+            if (sq_v[1]) begin
+                c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, sq_a2[SA-1:0]}; c_wmask <= {NCORES{1'b1}};
+                c_wdata <= c_n[64*own_q +: 64];
+            end
+            if (i >= nstate && sq_v[1:0] == 2'b00) begin sq_v <= 4'd0; es <= E_NEXT; end
         end
         // ---- next tick; at the end of a lane or the run, fold the last outputs first
         E_NEXT:
