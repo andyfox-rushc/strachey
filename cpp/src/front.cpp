@@ -69,7 +69,7 @@ std::vector<Tok> lex(const std::string& s) {
             toks.push_back({kKeywords.count(t) ? TK::Kw : TK::Id, t, line});
             continue;
         }
-        static const char* two[] = {"..", "->", "==", "!=", "<=", ">="};
+        static const char* two[] = {"..", "->", "==", "!=", "<<", ">>", "<=", ">="};
         bool done = false;
         for (const char* t : two)
             if (s.compare(pos, 2, t) == 0) {
@@ -79,7 +79,7 @@ std::vector<Tok> lex(const std::string& s) {
                 break;
             }
         if (done) continue;
-        if (std::string("-+*/%^()[]{},:=<>.;").find(c) != std::string::npos) {
+        if (std::string("-+*/%^()[]{},:=<>.;&|~").find(c) != std::string::npos) {
             toks.push_back({TK::Sym, std::string(1, c), line});
             pos++;
             continue;
@@ -125,7 +125,7 @@ E bin(const std::string& op, E l, E r, int line) {
 E un(const std::string& op, E e, int line) { Expr x(EK::Un); x.op = op; x.a = e; x.line = line; return mk(x); }
 E ifx(E c, E t, E e, int line) { Expr x(EK::If); x.a = c; x.b = t; x.c = e; x.line = line; return mk(x); }
 
-enum class TyK { Name, Int, Mod };
+enum class TyK { Name, Int, Mod, Bits };
 struct TyAst {
     TyK k;
     std::string name;
@@ -249,10 +249,15 @@ E subst_states(const E& e, const std::vector<std::string>& states, const std::st
         for (auto& a : x.args) a = f(a);
         return mk(x);
     }
-    case EK::Conv:
+    case EK::Conv: {
+        Expr x = *e;
+        x.a = f(e->a);
+        return mk(x);
+    }
     case EK::Index: {
         Expr x = *e;
         x.a = f(e->a);
+        if (e->b) x.b = f(e->b);
         return mk(x);
     }
     default: return e;
@@ -616,6 +621,10 @@ private:
             E m = expr(); eat("]");
             return std::make_shared<TyAst>(TyAst{TyK::Mod, "", m, nullptr, line});
         }
+        if (n == "Bits" && opt("[")) {   // M3: Bits[n] is Mod[2^n], with the bit operators
+            E w = expr(); eat("]");
+            return std::make_shared<TyAst>(TyAst{TyK::Bits, "", w, nullptr, line});
+        }
         return std::make_shared<TyAst>(TyAst{TyK::Name, n, nullptr, nullptr, line});
     }
 
@@ -636,7 +645,7 @@ private:
 
     E binary(int lvl) {
         static const std::vector<std::vector<std::string>> levels = {
-            {"or"}, {"xor"}, {"and"}, {}, {"+", "-"}, {"*", "/", "%"}};
+            {"or"}, {"xor"}, {"and"}, {}, {"|"}, {"&"}, {"<<", ">>"}, {"+", "-"}, {"*", "/", "%"}};
         if (lvl == int(levels.size())) return unary();
         auto& ops = levels[lvl];
         if (ops.empty()) {   // non-associative comparisons
@@ -668,6 +677,7 @@ private:
         int line = t().line;
         if (opt("-")) return un("-", unary(), line);
         if (opt("not")) return un("not", unary(), line);
+        if (opt("~")) return un("~", unary(), line);
         return power();
     }
 
@@ -730,6 +740,7 @@ private:
                 x.name = n;
                 x.line = tk.line;
                 x.a = expr();
+                if (opt("..")) x.b = expr();   // a slice of a Bits value: x[hi..lo]
                 eat("]");
                 return mk(x);
             }
@@ -1027,7 +1038,120 @@ public:
     std::vector<WorkItem> work;
     std::vector<std::unique_ptr<Scope>> scopes;
     using Env = std::map<std::string, int>;
-    std::vector<Scope*> mem_scopes;   // scopes of the current process that declare memories
+    std::vector<Scope*> mem_scopes;
+
+    // ---- Bits[n] (M3): Mod[2^n] with HDL operators, desugared into exact integer arithmetic,
+    // so every executor runs them unchanged.
+    static int width(const Type& t) {   // n for Bits[n] (= Mod[2^n]), else -1
+        if (!is(t, Kind::Mod)) return -1;
+        i64 m = t.modulus();
+        if (m < 2 || (m & (m - 1))) return -1;
+        int n = 0;
+        while ((i64(1) << n) < m) n++;
+        return n;
+    }
+    static i64 p2(int k) { return i64(1) << k; }
+    int k_(Builder& b, i64 v) { return b.cnst(tint(v, v), v); }
+    int need_bits(int x, Builder& b, const std::string& what, int line) {
+        int n = width(b.ty(x));
+        if (n < 0) serr(line, what + " needs a Bits[n] operand, got " + pretty(b.ty(x)));
+        return n;
+    }
+    int to_bits(int v, int n, Builder& b, int line) {   // an Int value in 0..2^n-1 as Bits[n]
+        Type t = tmod(p2(n));
+        return b.op(Op::Wrap, {v}, &t, line);
+    }
+    int bit_of(int v, int i, Builder& b, int line) {    // bit i of the Int value v, as Int[0..1]
+        int q = i == 0 ? v : b.op(Op::Div, {v, k_(b, p2(i))}, nullptr, line);
+        return b.op(Op::Mod, {q, k_(b, 2)}, nullptr, line);
+    }
+    int bitwise(const std::string& op, int x, int y, Builder& b, int line) {
+        std::tie(x, y) = unify_mod(x, y, b, line);
+        int n = need_bits(x, b, "`" + op + "`", line);
+        if (!(b.ty(x) == b.ty(y)))
+            serr(line, "`" + op + "` needs Bits operands of one width, got " + pretty(b.ty(x)) + " and " +
+                           pretty(b.ty(y)));
+        int vx = b.op(Op::Val, {x}, nullptr, line), vy = b.op(Op::Val, {y}, nullptr, line);
+        int acc = -1;
+        for (int i = 0; i < n; ++i) {
+            int a = bit_of(vx, i, b, line), c = bit_of(vy, i, b, line);
+            int t = op == "&" ? b.op(Op::Min, {a, c}, nullptr, line)
+                  : op == "|" ? b.op(Op::Max, {a, c}, nullptr, line)
+                              : b.op(Op::Mod, {b.op(Op::Add, {a, c}, nullptr, line), k_(b, 2)}, nullptr, line);
+            if (i) t = b.op(Op::Mul, {t, k_(b, p2(i))}, nullptr, line);
+            acc = acc < 0 ? t : b.op(Op::Add, {acc, t}, nullptr, line);
+        }
+        return to_bits(acc, n, b, line);
+    }
+    int bnot(int x, Builder& b, int line) {
+        int n = need_bits(x, b, "`~`", line);
+        int v = b.op(Op::Val, {x}, nullptr, line);
+        return to_bits(b.op(Op::Sub, {k_(b, p2(n) - 1), v}, nullptr, line), n, b, line);
+    }
+    int shift_by(bool left, int x, int n, i64 k, Builder& b, int line) {
+        if (k == 0) return x;
+        Type t = tmod(p2(n));
+        if (k >= n) return b.cnst(t, 0);
+        int v = b.op(Op::Val, {x}, nullptr, line);
+        if (left) {   // keep the low n-k bits, then scale: the value stays below 2^n
+            int lowbits = b.op(Op::Mod, {v, k_(b, p2(n - int(k)))}, nullptr, line);
+            return to_bits(b.op(Op::Mul, {lowbits, k_(b, p2(int(k)))}, nullptr, line), n, b, line);
+        }
+        return to_bits(b.op(Op::Div, {v, k_(b, p2(int(k)))}, nullptr, line), n, b, line);
+    }
+    int shift(bool left, int x, int s, Builder& b, int line) {
+        std::string what = left ? "`<<`" : "`>>`";
+        int n = need_bits(x, b, what, line);
+        if (width(b.ty(s)) >= 0) s = b.op(Op::Val, {s}, nullptr, line);
+        const Type st = b.ty(s);
+        if (!is(st, Kind::Int)) serr(line, what + ": the shift amount must be an Int or Bits value");
+        if (st.lo < 0) serr(line, what + ": the shift amount " + pretty(st) + " may be negative");
+        if (auto c = b.cval(s)) return shift_by(left, x, n, *c, b, line);
+        // a variable amount: one shifter per amount the range allows
+        i64 hi = std::min<i64>(st.hi, n);
+        int e = shift_by(left, x, n, hi, b, line);
+        for (i64 k = hi - 1; k >= st.lo; --k) {
+            int c = b.op(Op::Eq, {s, k_(b, k)}, nullptr, line);
+            e = b.op(Op::Mux, {c, shift_by(left, x, n, k, b, line), e}, nullptr, line);
+        }
+        return e;
+    }
+    int cat(int x, int y, Builder& b, int line) {
+        int n = need_bits(x, b, "cat", line), m = need_bits(y, b, "cat", line);
+        if (n + m > 48) serr(line, "cat: Bits[" + std::to_string(n + m) + "] is wider than 48 bits");
+        int vx = b.op(Op::Val, {x}, nullptr, line), vy = b.op(Op::Val, {y}, nullptr, line);
+        int hi = b.op(Op::Mul, {vx, k_(b, p2(m))}, nullptr, line);
+        return to_bits(b.op(Op::Add, {hi, vy}, nullptr, line), n + m, b, line);
+    }
+    // x[i]: bit i as a Bool; x[h..l]: the bits h down to l as Bits[h-l+1]
+    int select(Scope& sc, const E& e, const Env& env) {
+        Builder& b = *sc.b;
+        int x = expr(var(e->name, e->line), sc, env);
+        int n = need_bits(x, b, "indexing " + e->name, e->line);
+        int v = b.op(Op::Val, {x}, nullptr, e->line);
+        if (e->b) {
+            i64 h = const_value(e->a, e->line), l = const_value(e->b, e->line);
+            if (!(0 <= l && l <= h && h < n))
+                serr(e->line, e->name + "[" + std::to_string(h) + ".." + std::to_string(l) + "]: not a slice of Bits[" +
+                                  std::to_string(n) + "]");
+            int q = l ? b.op(Op::Div, {v, k_(b, p2(int(l)))}, nullptr, e->line) : v;
+            int r = b.op(Op::Mod, {q, k_(b, p2(int(h - l + 1)))}, nullptr, e->line);
+            return to_bits(r, int(h - l + 1), b, e->line);
+        }
+        int i = expr(e->a, sc, env);
+        if (width(b.ty(i)) >= 0) i = b.op(Op::Val, {i}, nullptr, e->line);
+        const Type it = b.ty(i);
+        if (!is(it, Kind::Int) || it.lo < 0 || it.hi >= n)
+            serr(e->line, e->name + "[...]: the bit index has type " + pretty(it) + ", which may lie outside 0.." +
+                              std::to_string(n - 1));
+        auto one = [&](i64 k) {
+            return b.op(Op::Eq, {bit_of(v, int(k), b, e->line), k_(b, 1)}, nullptr, e->line);
+        };
+        int r = one(it.hi);
+        for (i64 k = it.hi - 1; k >= it.lo; --k)
+            r = b.op(Op::Mux, {b.op(Op::Eq, {i, k_(b, k)}, nullptr, e->line), one(k), r}, nullptr, e->line);
+        return r;
+    }   // scopes of the current process that declare memories
 
     // A memory address: an Int within the memory (range inference makes it a static check).
     int address(const E& a, Scope& sc, const Env& env, const std::string& m, std::size_t n, int line) {
@@ -1089,6 +1213,11 @@ public:
         try {
             if (t->k == TyK::Int) return tint(const_value(t->lo, t->line), const_value(t->hi, t->line));
             if (t->k == TyK::Mod) return tmod(const_value(t->lo, t->line));
+            if (t->k == TyK::Bits) {
+                i64 w = const_value(t->lo, t->line);
+                if (w < 1 || w > 48) serr(t->line, "Bits[" + std::to_string(w) + "]: the width must be 1..48");
+                return tmod(i64(1) << w);
+            }
         } catch (const Error& e) {
             std::string m = e.what();
             if (m.rfind("line ", 0) == 0) throw;
@@ -1192,6 +1321,7 @@ public:
         case EK::Un: {
             int x = expr(e->a, sc, env);
             if (e->op == "not") return b.op(Op::Not, {x}, nullptr, e->line);
+            if (e->op == "~") return bnot(x, b, e->line);
             if (is(b.ty(x), Kind::Mod)) return b.op(Op::MNeg, {x}, nullptr, e->line);
             return b.op(Op::Neg, {x}, nullptr, e->line);
         }
@@ -1201,6 +1331,9 @@ public:
                 return b.cnst(tint(v, v), v);
             }
             int l = expr(e->a, sc, env), r = expr(e->b, sc, env);
+            if (e->op == "&" || e->op == "|" || (e->op == "xor" && (is(b.ty(l), Kind::Mod) || is(b.ty(r), Kind::Mod))))
+                return bitwise(e->op, l, r, b, e->line);
+            if (e->op == "<<" || e->op == ">>") return shift(e->op == "<<", l, r, b, e->line);
             if (e->op == ">" || e->op == ">=")
                 return b.op(e->op == ">" ? Op::Lt : Op::Le, {r, l}, nullptr, e->line);
             Op op = kBinops.at(e->op);
@@ -1243,7 +1376,9 @@ public:
             return b.op(e->op == "wrap" ? Op::Wrap : Op::Sat, {x}, &tt, e->line);
         }
         case EK::Call: return call(e, sc, env);
-        case EK::Index: return read(sc, e, env);
+        case EK::Index:
+            if (!e->b && !sc.fn && sc.mems.count(e->name)) return read(sc, e, env);
+            return select(sc, e, env);
         }
         serr(e->line, "cannot elaborate this expression");
     }
@@ -1254,6 +1389,10 @@ public:
         for (auto& a : e->args) args.push_back(expr(a, sc, env));
         static const std::map<std::string, std::pair<int, Op>> builtins = {
             {"min", {2, Op::Min}}, {"max", {2, Op::Max}}, {"abs", {1, Op::Abs}}, {"val", {1, Op::Val}}};
+        if (e->name == "cat" && !prog.fns.has(e->name)) {
+            if (args.size() != 2) serr(e->line, "cat takes 2 arguments");
+            return cat(args[0], args[1], b, e->line);
+        }
         auto bi = builtins.find(e->name);
         if (bi != builtins.end() && !prog.fns.has(e->name)) {
             if (int(args.size()) != bi->second.first)

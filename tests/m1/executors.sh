@@ -47,6 +47,7 @@ EOF
 py compile "$T/nar.strachey" -o "$T/nar.sg" >/dev/null && "$B" compile "$T/nar.sg" -o "$T/nar.sti" >/dev/null
 # M3: memories (compiled straight from source by the C++ front end)
 "$B" compile "$ROOT/examples/fifo.strachey" -o "$T/fifo.sti" >/dev/null
+"$B" compile "$ROOT/examples/bits.strachey" -o "$T/bits.sti" >/dev/null
 
 if [ -x "$SIM/uart_sim" ]; then
     "$SIM/uart_sim" --max-seconds 900 > "$T/uart.log" 2>&1 &
@@ -72,7 +73,7 @@ check() {   # $1 image, $2 run args
 }
 
 echo "M1: one .sti, every executor"
-for ex in counter traffic fir rns_mac mac mac_rns ring fifo; do check "$T/$ex.sti" "--ticks 150 --lanes 2 --seed 3"; done
+for ex in counter traffic fir rns_mac mac mac_rns ring fifo bits; do check "$T/$ex.sti" "--ticks 150 --lanes 2 --seed 3"; done
 for ex in counter mac_rns; do check "$T/$ex.sti" "--ticks 30 --seed 11" net; done
 echo "M1: failures are reported identically"
 check "$T/nar.sti" "--ticks 50"

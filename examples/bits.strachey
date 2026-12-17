@@ -1,0 +1,21 @@
+-- M3: Bits[n], the integers mod 2^n with HDL operators: & | xor ~ << >> x[i] x[h..l] cat.
+-- (Bits[n] is Mod[2^n]: + - * wrap around as in an HDL.)
+
+proc bitops(x: Bits[8], y: Bits[8], s: Int[0..9])
+    -> (a: Bits[8], o: Bits[8], e: Bits[8], n: Bits[8], l: Bits[8], r: Bits[8],
+        h: Bits[4], b: Bool, c: Bits[12], w: Bits[8], lf: Bits[16]) {
+  -- a 16-bit Galois LFSR (taps 16, 14, 13, 11), stepped every tick
+  reg lfsr: Bits[16] = 1
+  next lfsr = (lfsr >> 1) xor (if lfsr[0] then 46080 else 0)
+  a = x & y
+  o = x | y
+  e = x xor y
+  n = ~x
+  l = x << 3
+  r = y >> s
+  h = x[6..3]
+  b = y[s % 8]
+  c = cat(x[3..0], y)
+  w = x + y * 3
+  lf = lfsr
+}

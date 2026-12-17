@@ -43,6 +43,7 @@ m1: cpp oracle verilator
 m3: cpp
 	tests/m3/front.sh
 	tests/m3/mem.sh
+	tests/m3/bits.sh
 
 m2: cpp
 	$(MAKE) -s -C firmware
