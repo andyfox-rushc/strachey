@@ -72,3 +72,16 @@ cert
 load machs
 run 1000 2 1
 rm machs
+# symbolic values: the step as terms, simplified; checked against the engine on random values
+load mac
+sym state
+sym check state
+load traffic
+sym state
+sym check state
+load machines
+sym state
+load nar
+sym 3
+load counter
+sym check state

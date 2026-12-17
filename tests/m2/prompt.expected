@@ -18,7 +18,7 @@ strachey-mon 0.2  (PicoRV32 monitor next to the engine)
 engine: interface 0.2, 4 cores at 80 MHz
   per core: code 2048 nodes, root 2048 atoms, 256 templates/types, heap 1024, jobs 2048 words
   state 2048 words, outputs 1024 slots, 256 system inputs/outputs
-monitor: image store 0 of 40960 bytes, arena 2128 of 98304 bytes
+monitor: image store 0 of 40960 bytes, arena 2128 of 81920 bytes
 strachey> show
 system junction_sys (image traffic)
   input  car_ns       Bool  = false
@@ -420,3 +420,59 @@ strachey> run 1000 2 1
 checksum c70847514add1610  ticks=1000 lanes=2 seed=1  cores=4  reductions=482000  cycles=4647982
   58.09 ms at 80 MHz: 34423 ticks/s
 strachey> rm machs
+# symbolic values: the step as terms, simplified; checked against the engine on random values
+strachey> load mac
+mac: system mac_top, 2 processes, 3 inputs, 2 outputs, 2 registers
+  checked and placed on 4 cores in N us: [u] [w] [] []
+strachey> sym state
+  y        = u.acc
+  big      = w.hit
+next:
+  u.acc    = if clr then 0 else u.acc + wrap<Mod[1001]>(a * b)
+  w.hit    = 500 <= u.acc
+(12 terms)
+strachey> sym check state
+sym check: 200 random states and inputs, 200 stepped on the engine: 0 disagree
+strachey> load traffic
+traffic: system junction_sys, 1 process, 2 inputs, 2 outputs, 2 registers
+  checked and placed on 4 cores in N us: [u] [] [] []
+strachey> sym state
+  assert u.one_side_red holds iff phase != NsGo and phase != NsSlow or phase != EwGo and phase != EwSlow
+  ns       = if phase == NsGo then Green else if phase == NsSlow then Amber else Red
+  ew       = if phase == EwGo then Green else if phase == EwSlow then Amber else Red
+next:
+  phase    = if (if phase == NsGo then t == 7 and car_ew else if phase == EwGo then t == 7 and car_ns else t == 2) then (if phase == NsGo then NsSlow else if phase == NsSlow then AllRed1 else if phase == AllRed1 then EwGo else if phase == EwGo then EwSlow else if phase == EwSlow then AllRed2 else NsGo) else phase
+  t        = if (if phase == NsGo then t == 7 and car_ew else if phase == EwGo then t == 7 and car_ns else t == 2) then 0 else sat<Int[0..7]>(t + 1)
+(51 terms)
+strachey> sym check state
+sym check: 200 random states and inputs, 200 stepped on the engine: 0 disagree
+strachey> load machines
+machines: system machines, 2 processes, 3 inputs, 4 outputs, 2 registers
+  checked and placed on 4 cores in N us: [d] [c] [] []
+strachey> sym state
+  motor    = if d.state == Opening then 1 else if d.state == Closing then -1 else 0
+  is_open  = d.state == Open
+  q        = if c.state == S0 then 0 else if c.state == S1 then 1 else if c.state == S2 then 2 else if c.state == S3 then 3 else if c.state == S4 then 4 else 5
+  carry    = inc and c.state == S5
+next:
+  d.state  = if d.state == Shut then (if cmd == Up then Opening else Shut) else if d.state == Opening then (if cmd == Idle then Open else Opening) else if d.state == Open then (if cmd == Down then Closing else Open) else if blocked and d.state == Closing then Opening else if cmd == Idle then Shut else Closing
+  c.state  = if c.state == S0 then (if inc then S1 else S0) else if c.state == S1 then (if inc then S2 else S1) else if c.state == S2 then (if inc then S3 else S2) else if c.state == S3 then (if inc then S4 else S3) else if c.state == S4 then (if inc then S5 else S4) else if inc then S0 else S5
+(76 terms)
+strachey> load nar
+nar: system top, 1 process, 1 input, 1 output, 1 register
+  checked and placed on 4 cores in N us: [u] [] [] []
+strachey> sym 3
+tick 0:
+  s        = 0
+tick 1:
+  s        = narrow<Int[0..20]>(a@0)
+tick 2:
+  s        = narrow<Int[0..20]>(narrow<Int[0..20]>(a@0) + a@1)
+then:
+  x        = narrow<Int[0..20]>(narrow<Int[0..20]>(narrow<Int[0..20]>(a@0) + a@1) + a@2)
+(10 terms)
+strachey> load counter
+counter: system bcd4, 4 processes, 1 input, 4 outputs, 8 registers
+  checked and placed on 4 cores in N us: [u0] [u1] [u2] [u3]
+strachey> sym check state
+sym check: 200 random states and inputs, 200 stepped on the engine: 0 disagree

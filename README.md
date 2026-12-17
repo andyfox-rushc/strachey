@@ -14,12 +14,12 @@ The language is named after Christopher Strachey (1916–1975).
 | `docs/plan.md` | the implementation plan: milestones M0–M7, with progress and measurements |
 | `spec/strachey-core.md` | the core definition: FCore, its synchronous meaning, partitions and the decomposition theorem, the portable image format `.sti` |
 | `formal/` | Lean 4: Theorem 7 (parallel decomposition), the `Mod[1001]` → 7/11/13 instance, FCore images and their tick semantics (`Strachey/Sti.lean`, `Image.lean`), and the executable **Lean oracle** (`lake exe strachey-oracle x.sti`) |
-| `cpp/` | the C++ host: `.sti` encoder and decoder, the graph reducer, `decompose`, `libstracheydev` (loads and runs images on an engine) and the prompt (`strachey repl`) |
+| `cpp/` | the C++ host: `.sti` encoder and decoder, the graph reducer, `decompose`, `prove` (Z3: bounded model checking and k-induction), `libstracheydev` (loads and runs images on an engine), the prompt (`strachey repl`) and the FPGA terminal (`strachey term`) |
 | `rtl/` | the **parallel graph-reduction engine** (`rtl/engine/`, register map in `engine_map.md`), the UART and host link (`rtl/link/`), the monitor SoC (`rtl/soc/`, a vendored PicoRV32) and the vendor-independent unit `strachey_engine_system.v` |
-| `firmware/` | `strachey-mon`, the **FPGA-resident prompt** (`strachey>`): loads, steps, pokes and runs `.sti` images on the engine; builds minimal machines from regular expressions; reads a design's machine off the engine and finds its Hartmanis–Stearns lattice and parallel decomposition |
+| `firmware/` | `strachey-mon`, the **FPGA-resident prompt** (`strachey>`): loads, steps, pokes and runs `.sti` images on the engine; builds minimal machines from regular expressions; reads a design's machine off the engine, finds its Hartmanis–Stearns lattice and parallel or serial decomposition, and prints a Lean certificate for it; shows a design's step as symbolic terms |
 | `platform/` | thin per-FPGA layers: `verilator` (simulation, 1/2/4 cores and the UART path), `ac701` (AMD Artix-7, Vivado), `gowin` (Yosys synthesis and gate-level simulation) |
-| `examples/` | M1 designs (`mac.strachey`: the `Mod[1001]` multiply–accumulate that `decompose` splits into 7/11/13 lanes) |
-| `tests/` | conformance: `check_axioms.sh`; `m1/run.sh` (host tools, `decompose`); `m1/executors.sh` (one `.sti` on every executor); `m2/run.sh` (a scripted prompt transcript, in Verilator or on a board) |
+| `examples/` | `mac.strachey` (M1: the `Mod[1001]` multiply–accumulate that `decompose` splits into 7/11/13 lanes); `machines.strachey` (M2: machines entered as states and transitions, and as a state table) |
+| `tests/` | conformance: `check_axioms.sh`; `m1/run.sh` (host tools, `decompose`); `m1/executors.sh` (one `.sti` on every executor); `m2/run.sh` (a scripted prompt transcript, in Verilator or on a board, with the FPGA's Lean certificates checked); `m2/smt.sh` (Z3 against the explicit-state model checker) |
 | `strachey-0.1/` | the first prototype, Strachey 0.1 (originally written under the working name *Weft*): typed language, model checker, C host runtime, 16-PE AC701 overlay. See `strachey-0.1/README.md`; run `make test` there. |
 
 `make check` builds the proofs and verifies they use only Lean's standard axioms, runs the prototype's tests, builds the C++ host, the Lean oracle and the Verilator engines, and runs the M1 acceptance tests. It also runs the M2 prompt transcript. It needs Lean 4 via [elan](https://github.com/leanprover/elan), Verilator, Python 3 and a RISC-V GCC (`riscv64-unknown-elf-gcc`). `make gowin` and `make ac701` run the slower vendor builds.
@@ -65,5 +65,23 @@ golden run, 1000 ticks x 2 lanes, seed 1:
   identical
 strachey> regex ends (a|b)*abb over ab
 ```
+
+More of what the prompt does:
+
+```
+strachey> load mac
+strachey> sym state                       # the step, as terms
+next:
+  u.acc    = if clr then 0 else u.acc + wrap<Mod[1001]>(a * b)
+  w.hit    = 500 <= u.acc
+strachey> sym check state                 # those terms against the engine, on random values
+sym check: 200 random states and inputs, 200 stepped on the engine: 0 disagree
+strachey> load mod6
+strachey> decompose m6split
+strachey> cert                            # a Lean proof of the decomposition: lake env lean FILE
+strachey> exit
+```
+
+On the host, `cpp/build/strachey prove x.sti` proves a design's asserts and narrow obligations with Z3, or gives the shortest counterexample.
 
 Type `help` for all the commands. `strachey put FILE --device /dev/ttyUSB0` sends an image compiled on the host, and `strachey script FILE --device ...` replays a script. Without a board, `platform/verilator/build/uart_sim` prints a pty that the same tools can open, and `tests/m2/run.sh` uses it.

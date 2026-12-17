@@ -149,7 +149,7 @@ int parse_i64(const char *s, i64 *out) {
 
 // ------------------------------------------------------------------ arena
 
-#define ARENA_BYTES (96 * 1024)
+#define ARENA_BYTES (80 * 1024)
 static u8 arena[ARENA_BYTES] __attribute__((aligned(8)));
 static size_t arena_top;
 static u32 arena_epoch_;

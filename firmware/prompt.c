@@ -8,6 +8,7 @@
 #include "lib.h"
 #include "regex.h"
 #include "hs.h"
+#include "sym.h"
 
 #define VERSION "strachey-mon 0.2"
 
@@ -267,6 +268,8 @@ static void cmd_help(void) {
           "  info                    the engine and the monitor\n"
           "  regex NAME EXPR [over SYMBOLS]  symbolic entry: the minimal machine of EXPR, loaded\n"
           "  exit, quit              leave `strachey term` (so does Ctrl-D); the FPGA keeps running\n"
+          "  sym [N] [state]         N ticks with symbolic inputs (and registers): results as terms\n"
+          "  sym check [state]       those terms against the engine's step, on random values\n"
           "  machine                 the loaded design's machine, evaluated on the engine, minimised\n"
           "  lattice                 its substitution-property partitions (Hartmanis-Stearns)\n"
           "  decompose NAME [parallel|serial]  its decomposition as image NAME, checked on the engine\n"
@@ -695,6 +698,32 @@ static void cmd_lattice(const Args *a) {
 
 // decompose NAME: the parallel decomposition of the loaded design as image NAME, checked on the
 // engine: the golden run of both gives the same checksum.
+// sym [N] [state]: N ticks of the loaded design with symbolic inputs, from the current state
+// (or from symbolic registers): the outputs and the next state as terms.
+static void cmd_sym(const Args *a) {
+    if (!need_args(a, 0, 3, "sym [TICKS] [state]  |  sym check [state]")) return;
+    if (!ensure_loaded()) return;
+    u64 ticks = 1;
+    int symstate = 0, check = 0;
+    for (int i = 1; i < a->n; ++i) {
+        if (!strcmp(a->v[i], "state")) symstate = 1;
+        else if (!strcmp(a->v[i], "check")) check = 1;
+        else if (!num_arg(a->v[i], &ticks, "ticks")) return;
+    }
+    if (check) {
+        i64 *st = arena_alloc(nstate * 8 + 8);
+        if (!st) { puts_("sym: out of memory\n"); return; }
+        for (u32 i = 0; i < nstate; ++i) st[i] = state_word(i);
+        if (!sym_run_check(im, sbase, st, 1, symstate, 200)) puts_("sym check: the terms grew too large\n");
+        return;
+    }
+    if (ticks < 1 || ticks > 16) { puts_("sym: 1 to 16 ticks\n"); return; }
+    i64 *st = arena_alloc(nstate * 8 + 8);
+    if (!st) { puts_("sym: out of memory\n"); return; }
+    for (u32 i = 0; i < nstate; ++i) st[i] = state_word(i);
+    if (!sym_run(im, sbase, st, (u32)ticks, symstate)) puts_("\nsym: the terms grew too large (try fewer ticks)\n");
+}
+
 static char cert_text[12 * 1024];       // the last decomposition's Lean certificate
 static int cert_len;
 
@@ -921,6 +950,7 @@ int main(void) {
         else if (!strcmp(c, "lattice")) cmd_lattice(&a);
         else if (!strcmp(c, "decompose")) cmd_decompose(&a);
         else if (!strcmp(c, "cert")) cmd_cert(&a);
+        else if (!strcmp(c, "sym")) cmd_sym(&a);
         else printf_("unknown command '%s' (try: help)\n", c);
     }
 }

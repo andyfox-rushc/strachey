@@ -8,7 +8,7 @@ OBJDUMP := /usr/bin/riscv64-unknown-elf-objdump
 CFLAGS := -march=rv32im -mabi=ilp32 -Os -ffreestanding -fno-builtin -nostdlib -Wall -Wextra \
           -Wno-unused-parameter -ffunction-sections -fdata-sections -std=c11
 LDFLAGS := -march=rv32im -mabi=ilp32 -nostdlib -T link.ld -Wl,--gc-sections -Wl,-Map,build/firmware.map
-SRC   := start.S lib.c sti.c engine.c regex.c hs.c prompt.c build/demos.c
+SRC   := start.S lib.c sti.c engine.c regex.c hs.c sym.c prompt.c build/demos.c
 B     := $(ROOT)/cpp/build/strachey
 PROTO := $(ROOT)/strachey-0.1
 PY    := cd $(PROTO) && python3 -m strachey
@@ -20,7 +20,7 @@ DEMO_STI := $(DEMOS:%=$(D)/%.sti)
 
 all: build/firmware.hex
 
-build/firmware.elf: $(SRC) hw.h lib.h sti.h engine.h regex.h hs.h link.ld
+build/firmware.elf: $(SRC) hw.h lib.h sti.h engine.h regex.h hs.h sym.h link.ld
 	$(CC) $(CFLAGS) $(LDFLAGS) -I. -o $@ $(SRC) -lgcc
 	$(OBJDUMP) -d $@ > build/firmware.lst
 	@/usr/bin/riscv64-unknown-elf-size $@

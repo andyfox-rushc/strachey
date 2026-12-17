@@ -573,13 +573,13 @@ def build(out):
          "On the board: 120,000 ticks/s at 80 MHz, exactly as simulation predicted. "
          "<i>Finding:</i> this first engine is 4–11× slower than one host thread; the causes are known and are M4’s agenda."],
         ["M2 symbolic entry and the FPGA prompt",
-         "<b>Under way.</b> A RISC-V monitor beside the engine runs the <font name='Mono'>strachey&gt;</font> prompt over the "
-         "USB-UART: load, step, set, peek, poke, watch and run images, with values shown in their types and "
-         "asserts reported by name. Regular expressions become minimal machines on the FPGA. The prompt reads a "
-         "design’s machine off the engine, minimises it, lists its SP-partition lattice and builds a parallel "
-         "decomposition, checked by checksum (see the session above). A 50-command transcript is identical "
-         "in simulation and on the AC701. <i>Next:</i> <font name='Mono'>machine</font> syntax, per-instance "
-         "Lean certificates, serial decomposition, symbolic values and Z3."],
+         "<b>Done in simulation; the first prompt transcript also ran on the AC701.</b> A RISC-V monitor beside the engine runs the "
+         "<font name='Mono'>strachey&gt;</font> prompt over the USB-UART. Machines are entered as regular expressions (minimal machines built on "
+         "the FPGA), as states and transitions, or as state tables. The prompt reads a design\u2019s machine off the engine, lists its "
+         "SP-partition lattice, builds parallel or serial decompositions checked by checksum, and prints a Lean certificate that Lean "
+         "checks. It shows a design\u2019s step as symbolic terms, cross-checked against the engine. On the host, Z3 proves asserts by "
+         "k-induction or gives the shortest counterexample, in agreement with the explicit model checker. <i>Deferred to M4:</i> "
+         "symbolic reduction in the engine hardware."],
         ["M3–M7", "Not started: full language and C++ front end, faster engine, logic decomposition, other vendors, processor array."],
     ], [TW * 0.24, TW * 0.76]))
 
