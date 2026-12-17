@@ -7,8 +7,7 @@
 --
 --   strachey decompose mac.sg --inst u --by 7,11,13 -o mac_rns.sg
 --
--- (The source-level form `decompose u by {mod 7, mod 11, mod 13}` (spec §5.6) arrives
--- with the C++ front end in M3.)
+-- or in the source, `decompose u by {mod 7, mod 11, mod 13}` (examples/mac_split.strachey).
 
 type Operand = Int[0..7]
 

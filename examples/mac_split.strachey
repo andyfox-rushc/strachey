@@ -1,0 +1,27 @@
+-- M3: examples/mac.strachey with its decomposition asked for in the source. The front end
+-- applies the proved transformation (formal/Strachey/Crt.lean: mac_decomposition; Repr.lean:
+-- rns_refine) while compiling: u becomes three carry-free residue processes, mod 7, 11
+-- and 13, running in parallel, and the outputs are unchanged.
+
+type Operand = Int[0..7]
+
+proc mac(a: Operand, b: Operand, clr: Bool) -> (s: Mod[1001]) {
+  reg acc: Mod[1001] = 0
+  next acc = if clr then 0 else acc + a * b
+  s = acc
+}
+
+-- an observer that reads the accumulator over a registered link
+proc watch(s: Mod[1001]) -> (big: Bool) {
+  reg hit: Bool = false
+  next hit = val(s) >= 500
+  big = hit
+}
+
+system mac_split(a: Operand, b: Operand, clr: Bool) -> (y: Mod[1001], big: Bool) {
+  inst u = mac(a, b, clr)
+  inst w = watch(u.s)
+  y = u.s
+  big = w.big
+  decompose u by {mod 7, mod 11, mod 13}
+}

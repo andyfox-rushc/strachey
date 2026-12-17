@@ -2,6 +2,8 @@
 // elaborator. A port of strachey-0.1/strachey/{syntax,elab,prims}.py; see front.hpp.
 #include "strachey/front.hpp"
 
+#include "strachey/decompose.hpp"
+
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
@@ -173,6 +175,8 @@ struct ProcDecl {
     std::vector<RegD> regs;
     std::vector<MemD> mems;
     std::vector<WriteD> writes;
+    struct Decomp { std::string inst; std::vector<E> moduli; int line; };
+    std::vector<Decomp> decomps;   // decompose INST by {mod d, ...} (systems; spec §3, §5)
     std::vector<NamedE> lets, nexts, assigns, asserts;
     std::vector<InstD> insts;
     std::vector<std::pair<E, int>> assumes;
@@ -403,6 +407,19 @@ private:
                 m.init.push_back(expr());
             }
             d.mems.push_back(std::move(m));
+        } else if (at_id("decompose") && peek().kind == TK::Id && peek(2).text == "by") {
+            i_ += 3;
+            ProcDecl::Decomp dc;
+            dc.inst = toks_[i_ - 2].text;
+            dc.line = line;
+            eat("{");
+            while (true) {
+                if (at_id("mod")) i_++;
+                dc.moduli.push_back(expr());
+                if (!opt(",")) break;
+            }
+            eat("}");
+            d.decomps.push_back(std::move(dc));
         } else if (at_id("write") && peek().kind == TK::Id && peek(2).text == "[") {
             i_++;
             WriteD w;
@@ -1513,6 +1530,8 @@ public:
             if (!sc.regs.count(n.name)) serr(n.line, "next " + n.name + ": " + n.name + " is not a register");
             work.push_back({WorkItem::Next, &sc, n.name, n.e, n.line});
         }
+        if (!decl.decomps.empty())
+            serr(decl.decomps[0].line, "decompose belongs in a system (it splits an instance into processes)");
         for (auto& w : decl.writes) {
             WorkItem it{WorkItem::Write, &sc, w.name, w.value, w.line};
             it.write = &w;
@@ -1785,6 +1804,21 @@ sg::Design elaborate(const std::string& src, const std::string& top_in) {
     sg::Design d;
     if (decl.is_system) {
         d.system = el.system(decl, d.procs);
+        check_system(d);
+        sg::validate(d);
+        // the proved transformations the source asks for (formal/Strachey/Crt.lean, Machine.lean)
+        for (auto& dc : decl.decomps) {
+            bool found = false;
+            for (auto& [iname, pname] : d.system.insts) found |= iname == dc.inst;
+            if (!found) serr(dc.line, "decompose: no instance " + dc.inst + " in " + decl.name);
+            std::vector<i64> moduli;
+            for (auto& m : dc.moduli) moduli.push_back(el.const_value(m, dc.line));
+            try {
+                d = decompose(d, dc.inst, moduli).design;
+            } catch (const Error& e) {
+                serr(dc.line, std::string("decompose ") + dc.inst + ": " + e.what());
+            }
+        }
     } else {
         d.procs.push_back(el.proc_graph(decl));
         sg::System& s = d.system;

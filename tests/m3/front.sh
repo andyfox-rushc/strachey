@@ -27,7 +27,7 @@ for src in "${EXAMPLES[@]}"; do
     [ -f "$src" ] || continue
     ex=$(basename "$src" .strachey)
     # memories (M3) are beyond the prototype: tests/m3/mem.sh checks them against a model
-    if grep -qE '^[[:space:]]*mem[[:space:]]|Bits\[' "$src"; then beyond="$beyond $ex"; continue; fi
+    if grep -qE '^[[:space:]]*(mem|decompose)[[:space:]]|Bits\[' "$src"; then beyond="$beyond $ex"; continue; fi
     py compile "$src" -o "$T/$ex.py.sg" >/dev/null 2>&1 || { bad "$ex: the prototype rejects it"; continue; }
     if "$B" sg "$src" > "$T/$ex.cc.sg" 2>"$T/$ex.err" && cmp -s "$T/$ex.py.sg" "$T/$ex.cc.sg"; then
         n=$((n + 1))
@@ -56,6 +56,22 @@ ok "$same graphs identical, $errs rejections with the same message"
 echo "M3: on random programs"
 if out=$(python3 "$ROOT/tests/m3/fuzz.py" "$B" --count "${STRACHEY_FUZZ:-1000}" --seed 7); then ok "$out"
 else bad "$out"; fi
+
+echo "M3: decompose in the source = the decompose tool"
+py compile "$ROOT/examples/mac.strachey" -o "$T/mac.sg" >/dev/null
+"$B" decompose "$T/mac.sg" --inst u --by 7,11,13 -o "$T/mac_tool.sg" >/dev/null 2>&1
+grep -v '^#' "$T/mac_tool.sg" | sed 's/^system mac_top$/system mac_split/' > "$T/mac_tool2.sg"
+if "$B" sg "$ROOT/examples/mac_split.strachey" > "$T/mac_src.sg" && cmp -s "$T/mac_src.sg" "$T/mac_tool2.sg"; then
+    ok "mac_split: the same graph as strachey decompose --inst u --by 7,11,13"
+else bad "mac_split: graph differs from the decompose tool's"; fi
+a=$("$B" run "$ROOT/examples/mac.strachey" --ticks 1000 --lanes 3 | sum)
+b=$("$B" run "$ROOT/examples/mac_split.strachey" --ticks 1000 --lanes 3 --threads 4 --check | sum)
+if [[ -n "$a" && "$a" == "$b" ]]; then ok "mac_split: checksum unchanged by the decomposition, $a"; else bad "mac_split: '$a' vs '$b'"; fi
+sed 's/decompose u by {mod 7, mod 11, mod 13}/decompose u by {mod 7, mod 11}/' "$ROOT/examples/mac_split.strachey" > "$T/bad1.strachey"
+sed 's/decompose u by {mod 7, mod 11, mod 13}/decompose w by {mod 7, mod 11, mod 13}/' "$ROOT/examples/mac_split.strachey" > "$T/bad2.strachey"
+for f in bad1 bad2; do
+    if out=$("$B" sg "$T/$f.strachey" 2>&1); then bad "$f: accepted"; else ok "refused: ${out#strachey: }"; fi
+done
 
 echo "M3: runs from source = Strachey 0.1's golden checksums"
 for src in "$PROTO"/examples/*.strachey "$ROOT/examples/mac.strachey" "$ROOT/examples/machines.strachey" "$T/ring.strachey"; do
