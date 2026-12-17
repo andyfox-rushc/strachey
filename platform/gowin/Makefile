@@ -5,7 +5,7 @@
 #                 cell models, driven by the same engine_sim harness: build/engine_netsim
 ROOT   := $(abspath ../..)
 RTL    := $(ROOT)/rtl
-ENGINE := $(RTL)/engine/strachey_engine.v $(RTL)/engine/strachey_core.v $(RTL)/engine/strachey_alu.v \
+ENGINE := $(RTL)/engine/strachey_engine.v $(RTL)/engine/strachey_core.v $(RTL)/engine/strachey_codebank.v $(RTL)/engine/strachey_alu.v \
           $(RTL)/engine/strachey_div.v $(RTL)/engine/strachey_hash.v
 SYSTEM := $(RTL)/strachey_engine_system.v $(RTL)/link/strachey_uart_bridge.v $(ENGINE)
 CELLS  := $(shell yosys-config --datdir)/gowin/cells_sim.v

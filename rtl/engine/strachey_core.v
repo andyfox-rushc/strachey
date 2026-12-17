@@ -41,11 +41,17 @@ module strachey_core #(
 ) (
     input  wire          clk,
     input  wire          rst,
-    // writes from the host (images) and the controller (state)
+    // writes from the host (the job list) and the controller (state)
     input  wire          we,
-    input  wire [2:0]    wsel,     // 1 CODE  2 ROOT  3 TDESC  4 TLO  5 THI  6 JOB  7 STATE
-    input  wire [15:0]   waddr,    // CODE: node*4 + atom
+    input  wire [2:0]    wsel,     // 6 JOB  7 STATE (1..5 go to the shared strachey_codebank)
+    input  wire [15:0]   waddr,
     input  wire [63:0]   wdata,
+    // read ports of the image's read-only part, in a strachey_codebank shared with another core:
+    // registered address, data the next cycle; rd_en freezes CODE and the type tables
+    output wire          rd_en,
+    output reg  [CA-1:0] c_ra,  input wire [63:0] c0_q, c1_q, c2_q, c3_q,
+    output reg  [RA-1:0] r_ra,  input wire [63:0] r_q,
+    output reg  [TA-1:0] t_ra,  input wire [63:0] td_q, tlo_q, thi_q,
     // control
     input  wire          go,       // start one tick
     output reg           done,     // level: the tick's jobs are finished
@@ -63,14 +69,8 @@ module strachey_core #(
     output reg  [63:0]   reductions
 );
     // ------------------------------------------------------------ memories
-    reg [63:0] code0 [0:(1<<CA)-1];   // head atom of each template node
-    reg [63:0] code1 [0:(1<<CA)-1];   // operands 1..3
-    reg [63:0] code2 [0:(1<<CA)-1];
-    reg [63:0] code3 [0:(1<<CA)-1];
-    reg [63:0] root  [0:(1<<RA)-1];
-    reg [63:0] tdesc [0:(1<<TA)-1];   // [19:0] code base  [31:20] locals  [51:32] root base  [63:52] root size
-    reg [63:0] tlo   [0:(1<<TA)-1];
-    reg [63:0] thi   [0:(1<<TA)-1];
+    // (CODE, ROOT, TDESC [19:0] code base [31:20] locals [51:32] root base [63:52] root size,
+    //  TLO and THI are in the shared strachey_codebank)
     reg [63:0] job   [0:(1<<JA)-1];
     reg [63:0] st    [0:(1<<SA)-1];   // current state (inputs and registers), a copy per core
     reg [63:0] nmem  [0:(1<<SA)-1];   // next state written by this core's jobs
@@ -84,26 +84,12 @@ module strachey_core #(
 
     always @(posedge clk)
         if (we) case (wsel)
-            3'd1: case (waddr[1:0])
-                2'd0: code0[waddr[CA+1:2]] <= wdata;
-                2'd1: code1[waddr[CA+1:2]] <= wdata;
-                2'd2: code2[waddr[CA+1:2]] <= wdata;
-                default: code3[waddr[CA+1:2]] <= wdata;
-            endcase
-            3'd2: root[waddr[RA-1:0]] <= wdata;
-            3'd3: tdesc[waddr[TA-1:0]] <= wdata;
-            3'd4: tlo[waddr[TA-1:0]] <= wdata;
-            3'd5: thi[waddr[TA-1:0]] <= wdata;
             3'd6: job[waddr[JA-1:0]] <= wdata;
             3'd7: st[waddr[SA-1:0]] <= wdata;
             default: ;
         endcase
 
     // synchronous read ports; rd_en freezes them while the pipeline stalls
-    wire          rd_en;
-    reg  [CA-1:0] c_ra;  reg [63:0] c0_q, c1_q, c2_q, c3_q;
-    reg  [RA-1:0] r_ra;  reg [63:0] r_q;
-    reg  [TA-1:0] t_ra;  reg [63:0] td_q, tlo_q, thi_q;
     reg  [JA-1:0] j_ra;  reg [63:0] j_q;
     reg  [SA-1:0] s_ra;  reg [63:0] s_q;
     reg  [HA-1:0] h_ra1, h_ra2, h_ra3;  reg [63:0] h_q1, h_q2, h_q3;
@@ -116,12 +102,9 @@ module strachey_core #(
 
     always @(posedge clk) begin
         if (rd_en) begin
-            c0_q <= code0[c_ra]; c1_q <= code1[c_ra]; c2_q <= code2[c_ra]; c3_q <= code3[c_ra];
-            td_q <= tdesc[t_ra]; tlo_q <= tlo[t_ra]; thi_q <= thi[t_ra];
             h_q1 <= hp1[h_ra1]; h_q2 <= hp2[h_ra2]; h_q3 <= hp3[h_ra3];
             a_q1 <= ar1[a_ra1]; a_q2 <= ar2[a_ra2]; a_q3 <= ar3[a_ra3];
         end
-        r_q <= root[r_ra];
         j_q <= job[j_ra];
         s_q <= st[s_ra];
         n_rdata <= nmem[n_raddr];

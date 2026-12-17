@@ -3,7 +3,7 @@
 #   make            build/engine_sim_1, _2, _4 and build/uart_sim
 ROOT   := $(abspath ../..)
 RTL    := $(ROOT)/rtl
-ENGINE := $(RTL)/engine/strachey_engine.v $(RTL)/engine/strachey_core.v $(RTL)/engine/strachey_alu.v \
+ENGINE := $(RTL)/engine/strachey_engine.v $(RTL)/engine/strachey_core.v $(RTL)/engine/strachey_codebank.v $(RTL)/engine/strachey_alu.v \
           $(RTL)/engine/strachey_div.v $(RTL)/engine/strachey_hash.v
 SYSTEM := $(RTL)/strachey_engine_system.v $(RTL)/link/strachey_uart.v $(RTL)/link/strachey_uart_bridge.v \
           $(RTL)/link/strachey_bus_arb.v $(RTL)/soc/strachey_monitor.v $(RTL)/third_party/picorv32/picorv32.v $(ENGINE)

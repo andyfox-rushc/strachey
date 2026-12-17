@@ -84,11 +84,41 @@ module strachey_engine #(
     wire [64*NCORES-1:0] c_n, c_o, c_fval, c_red;
     wire [16*NCORES-1:0] c_finst, c_fidx;
 
+    // the image's read-only part: one strachey_codebank per pair of cores
+    localparam NB = (NCORES + 1) / 2;
+    wire [NCORES-1:0]    k_en;
+    wire [CA*NCORES-1:0] k_cra;  wire [RA*NCORES-1:0] k_rra;  wire [TA*NCORES-1:0] k_tra;
+    wire [64*NCORES-1:0] k_c0, k_c1, k_c2, k_c3, k_r, k_td, k_tlo, k_thi;
     genvar g;
+    generate for (g = 0; g < NB; g = g + 1) begin : bank
+        localparam A = 2 * g, B = (2 * g + 1 < NCORES) ? 2 * g + 1 : 2 * g;   // an odd last core: B unused
+        wire [63:0] bc0, bc1, bc2, bc3, br, btd, btlo, bthi;
+        strachey_codebank #(.CA(CA), .RA(RA), .TA(TA)) u (
+            .clk(clk), .we(c_we && c_wsel >= 3'd1 && c_wsel <= 3'd5), .wsel(c_wsel), .waddr(c_waddr), .wdata(c_wdata),
+            .a_en(k_en[A]), .a_cra(k_cra[CA*A +: CA]), .a_c0(k_c0[64*A +: 64]), .a_c1(k_c1[64*A +: 64]),
+            .a_c2(k_c2[64*A +: 64]), .a_c3(k_c3[64*A +: 64]),
+            .a_rra(k_rra[RA*A +: RA]), .a_r(k_r[64*A +: 64]),
+            .a_tra(k_tra[TA*A +: TA]), .a_td(k_td[64*A +: 64]), .a_tlo(k_tlo[64*A +: 64]), .a_thi(k_thi[64*A +: 64]),
+            .b_en(B != A && k_en[B]), .b_cra(k_cra[CA*B +: CA]), .b_c0(bc0), .b_c1(bc1), .b_c2(bc2), .b_c3(bc3),
+            .b_rra(k_rra[RA*B +: RA]), .b_r(br),
+            .b_tra(k_tra[TA*B +: TA]), .b_td(btd), .b_tlo(btlo), .b_thi(bthi));
+        if (B != A) begin : second
+            assign k_c0[64*B +: 64] = bc0; assign k_c1[64*B +: 64] = bc1;
+            assign k_c2[64*B +: 64] = bc2; assign k_c3[64*B +: 64] = bc3;
+            assign k_r[64*B +: 64] = br;   assign k_td[64*B +: 64] = btd;
+            assign k_tlo[64*B +: 64] = btlo; assign k_thi[64*B +: 64] = bthi;
+        end
+    end endgenerate
+
     generate for (g = 0; g < NCORES; g = g + 1) begin : core
         strachey_core #(.CA(CA), .RA(RA), .TA(TA), .JA(JA), .SA(SA), .OA(OA), .HA(HA), .AA(AA)) u (
             .clk(clk), .rst(rst),
             .we(c_we & c_wmask[g]), .wsel(c_wsel), .waddr(c_waddr), .wdata(c_wdata),
+            .rd_en(k_en[g]),
+            .c_ra(k_cra[CA*g +: CA]), .c0_q(k_c0[64*g +: 64]), .c1_q(k_c1[64*g +: 64]),
+            .c2_q(k_c2[64*g +: 64]), .c3_q(k_c3[64*g +: 64]),
+            .r_ra(k_rra[RA*g +: RA]), .r_q(k_r[64*g +: 64]),
+            .t_ra(k_tra[TA*g +: TA]), .td_q(k_td[64*g +: 64]), .tlo_q(k_tlo[64*g +: 64]), .thi_q(k_thi[64*g +: 64]),
             .go(go), .done(c_done[g]),
             .n_raddr(n_ra), .n_rdata(c_n[64*g +: 64]),
             .o_raddr(o_ra), .o_rdata(c_o[64*g +: 64]),
