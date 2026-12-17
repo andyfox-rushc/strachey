@@ -18,6 +18,12 @@ import Strachey
 #print axioms Strachey.Repr.range_sound
 #print axioms Strachey.Repr.twos_refine
 #print axioms Strachey.Repr.twos_slt
+#print axioms Strachey.Repr.offset_exact
+#print axioms Strachey.Repr.binary_exact
+#print axioms Strachey.Repr.gray_lt
+#print axioms Strachey.Repr.gray_injective
+#print axioms Strachey.Repr.onehot_lt
+#print axioms Strachey.Repr.onehot_injective
 #print axioms Strachey.Repr.twos_eq
 #print axioms Strachey.Repr.rns_refine
 #print axioms Strachey.Repr.rns_7_11_13

@@ -186,6 +186,80 @@ theorem twos_refine {n : ℕ} (hn : 0 < n) (box : ℕ → Itv) (e : RExpr)
   rw [← eval_hom]
   exact twos_toInt hn (le_trans hfit.1 hr.1) (lt_of_le_of_lt hr.2 hfit.2)
 
+/-! ## Binary encodings of a value set (`as binary`, `as offset`, `as gray`, `as onehot`)
+
+These store a value of a range `lo..hi` (the carrier of an `Int`, `Mod` or enum type) as a bit
+pattern. Each is exact on its window: decoding gives the value back, so choosing one never
+changes what a design means. The widths are the ones `strachey repr` checks and reports. -/
+
+/-- Offset binary in `n` bits: `x ↦ x − lo`. Unsigned binary is the case `lo = 0`. -/
+def offset (n : ℕ) (lo x : ℤ) : BitVec n := BitVec.ofNat n (x - lo).toNat
+
+/-- Offset binary is exact on the window `[lo, lo + 2ⁿ)`. -/
+theorem offset_exact {n : ℕ} {lo x : ℤ} (h : lo ≤ x) (h' : x < lo + 2 ^ n) :
+    lo + ((offset n lo x).toNat : ℤ) = x := by
+  have h0 : ((x - lo).toNat : ℤ) = x - lo := Int.toNat_of_nonneg (by omega)
+  have hlt : (x - lo).toNat < 2 ^ n := by
+    have : ((x - lo).toNat : ℤ) < ((2 ^ n : ℕ) : ℤ) := by push_cast; omega
+    exact_mod_cast this
+  simp only [offset, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt]
+  omega
+
+/-- Unsigned binary is exact on `[0, 2ⁿ)`. -/
+theorem binary_exact {n : ℕ} {x : ℤ} (h : 0 ≤ x) (h' : x < 2 ^ n) :
+    ((offset n 0 x).toNat : ℤ) = x := by
+  simpa using offset_exact (n := n) (lo := 0) h (by simpa using h')
+
+/-- The reflected Gray code of a carrier value: neighbours differ in one bit. -/
+def gray (x : ℕ) : ℕ := x ^^^ (x >>> 1)
+
+/-- The Gray code stays in the width of the value. -/
+theorem gray_lt {n x : ℕ} (h : x < 2 ^ n) : gray x < 2 ^ n :=
+  Nat.xor_lt_two_pow h (lt_of_le_of_lt (Nat.shiftRight_le x 1) h)
+
+/-- The Gray code is exact: distinct values have distinct codes. -/
+theorem gray_injective : Function.Injective gray := by
+  intro a b h
+  apply Nat.eq_of_testBit_eq
+  have hbit : ∀ i, (a.testBit i ^^ a.testBit (i + 1)) = (b.testBit i ^^ b.testBit (i + 1)) := by
+    intro i
+    have := congrArg (fun n => n.testBit i) h
+    simpa [gray, Nat.testBit_xor, Nat.testBit_shiftRight, Nat.add_comm] using this
+  have high : ∀ i, a + b ≤ i → a.testBit i = b.testBit i := by
+    intro i hi
+    have ha : a < 2 ^ i :=
+      lt_of_lt_of_le Nat.lt_two_pow_self (Nat.pow_le_pow_right (by norm_num) (by omega))
+    have hb : b < 2 ^ i :=
+      lt_of_lt_of_le Nat.lt_two_pow_self (Nat.pow_le_pow_right (by norm_num) (by omega))
+    rw [Nat.testBit_lt_two_pow ha, Nat.testBit_lt_two_pow hb]
+  have down : ∀ k i, a + b - k ≤ i → a.testBit i = b.testBit i := by
+    intro k
+    induction k with
+    | zero => intro i hi; exact high i (by omega)
+    | succ k ih =>
+      intro i hi
+      by_cases hk : a + b - k ≤ i
+      · exact ih i hk
+      · have h1 := hbit i
+        have h2 := ih (i + 1) (by omega)
+        rw [h2] at h1
+        cases ha : a.testBit i <;> cases hb : b.testBit i <;> cases b.testBit (i + 1) <;> simp_all
+  intro i
+  exact down (a + b) i (by omega)
+
+/-- One-hot: value `x` of `lo..hi` sets bit `x − lo` alone. -/
+def onehot (lo x : ℤ) : ℕ := 2 ^ (x - lo).toNat
+
+/-- One-hot fits `hi − lo + 1` bits ... -/
+theorem onehot_lt {lo x : ℤ} {n : ℕ} (h : lo ≤ x) (h' : x < lo + n) : onehot lo x < 2 ^ n :=
+  Nat.pow_lt_pow_right (by norm_num) (by omega)
+
+/-- ... and is exact. -/
+theorem onehot_injective {lo x y : ℤ} (hx : lo ≤ x) (hy : lo ≤ y) (h : onehot lo x = onehot lo y) :
+    x = y := by
+  have := Nat.pow_right_injective (le_refl 2) h
+  omega
+
 /-! ## Residue number systems -/
 
 section RNS

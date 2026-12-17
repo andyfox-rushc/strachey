@@ -26,11 +26,28 @@ FCore is deliberately small. Its meaning is a total function per clock tick, so 
 | `enum E {K₀,…,K_{n−1}}` | n named constants | symbolic: no encoding implied; carrier 0 … n−1 |
 | `(T₁, …, T_k)` | ⟦T₁⟧ × … × ⟦T_k⟧ | products |
 | `Sym T` | terms over the operators of T | **reserved** (M2) |
-| `Bits[n]` | ℤ/2ⁿℤ with HDL operators | **reserved** (M3) |
+| `Bits[n]` | ℤ/2ⁿℤ with HDL operators | M3: `Mod[2ⁿ]` with `&`, `|`, `xor`, `~`, shifts, slices and `cat` |
 
 Every M1 type is **finite**. This makes partitions, their properties and model checking decidable by enumeration, and it is used throughout §5.
 
 **Engine word.** All executors represent integer values exactly. The portable contract is that every value of every type lies in [−2⁵⁹, 2⁵⁹). The compiler rejects designs whose inferred ranges exceed this, so the 60-bit atoms of §6 are exact on every FPGA. (Strachey 0.1 used ±2⁶²; the 3 bits go to atom tags.)
+
+### 2.1 Representations (M3)
+
+A type says which values are allowed. Its *representation* says how a value is encoded, and is written `T as R` wherever a type is written (`type Acc = Mod[1001] as rns(7, 11, 13)`, `reg p: Level as twos`). A type without one is **abstract**: the tools choose. A representation never changes what a design means. Each one is exact on its type's values (`formal/Strachey/Repr.lean`), and the ring maps also commute with the arithmetic (`twos_refine`, `rns_refine`).
+
+| `R` | encoding of x ∈ lo..hi | width | allowed on | proof |
+|---|---|---|---|---|
+| `twos` [`(w)`] | two's complement | narrowest holding lo..hi, or w | `Int`, `Mod` | `twos_toInt`, `twos_refine` |
+| `binary` [`(w)`] | unsigned binary | ⌈log₂(hi+1)⌉, or w | lo ≥ 0 | `binary_exact` |
+| `offset` [`(w)`] | x − lo in binary | ⌈log₂(hi−lo+1)⌉, or w | `Int`, `Mod`, enums | `offset_exact` |
+| `gray` | reflected Gray code of x − lo | ⌈log₂(hi−lo+1)⌉ | `Int`, `Mod`, enums | `gray_injective`, `gray_lt` |
+| `onehot` | bit x − lo alone | hi − lo + 1 (≤ 64) | `Int`, `Mod`, enums | `onehot_injective`, `onehot_lt` |
+| `rns(m₁, …, m_k)` | (x mod mᵢ)ᵢ | Σ⌈log₂ mᵢ⌉ | `Mod[m]`, pairwise coprime mᵢ ≥ 2, ∏mᵢ = m | `rns_refine`, Crt.lean |
+
+Every representation is checked against its type when the source is elaborated, including those of types no process uses. For an abstract type the tools choose the narrowest of binary (or two's complement when lo < 0) and offset, preferring the first on a tie because it is a ring map. `strachey repr x.strachey` lists the encoding and width of every port, register and memory, declared or chosen, and the design's state in bits.
+
+**What a representation does today.** Residues are realised: every instance whose registers (its own, or those of processes it inlines) are `as rns(…)` is split by the proved decomposition (§5.4), exactly as `decompose u by {mod m₁, …}` in the source would split it, and the same restrictions apply. Asking for both on one instance is an error. The binary encodings do not change the graph or the image: every executor computes on exact values, and the encodings take effect in a native lowering.
 
 ## 3. Syntax (M1 fragment)
 

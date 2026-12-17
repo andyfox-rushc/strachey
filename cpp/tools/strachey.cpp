@@ -13,6 +13,7 @@
 //   strachey prove    x.sti [--bmc K] [--induction K] [--emit FILE] [--z3 PATH]
 //                                             asserts and narrow obligations, by Z3 (M2)
 //   strachey sg       x.sg                    parse and re-print SG
+//   strachey repr     x.strachey [--top T]    representations and widths (declared or chosen)
 //
 // Run options: --ticks N --lanes N --seed N --threads N --check --trace N
 #include <cstdio>
@@ -40,6 +41,7 @@ int usage() {
                  "usage: strachey compile x.strachey|x.sg [--top T] [-o x.sti]\n"
                  "       strachey sg x.strachey|x.sg [--top T]      print the core graph\n"
                  "       strachey dump x.sti\n"
+                 "       strachey repr x.strachey [--top T]      representations and widths\n"
                  "       strachey decompose x.sg --inst U --by D1,D2,... [-o y.sg]\n"
                  "       strachey run x.sti [--ticks N] [--lanes N] [--seed N] [--threads N|auto] [--check] [--trace N]\n"
                  "       strachey run x.sti --device PATH [--baud B] [--ticks N] [--lanes N] [--seed N]\n"
@@ -219,6 +221,12 @@ int main(int argc, char** argv) {
             return r.status == smt::Result::Failed ? 3 : 0;
         } else if (cmd == "sg") {
             std::cout << sg::write(design(file));
+        } else if (cmd == "repr") {
+            std::ifstream f(file, std::ios::binary);
+            if (!f) throw Error("cannot open " + file);
+            std::stringstream ss;
+            ss << f.rdbuf();
+            std::cout << front::representations(ss.str(), g_top);
         } else {
             return usage();
         }

@@ -18,4 +18,8 @@ namespace strachey::front {
 sg::Design elaborate(const std::string& src, const std::string& top = "");
 sg::Design elaborate_file(const std::string& path, const std::string& top = "");
 
+// The representation of every port, register and memory of the design (`T as R`, or the
+// tools' choice for an abstract type), with its width in bits: `strachey repr`.
+std::string representations(const std::string& src, const std::string& top = "");
+
 }  // namespace strachey::front

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <memory>
 #include <optional>
 #include <set>
@@ -133,6 +134,10 @@ struct TyAst {
     std::string name;
     E lo, hi;   // Int; Mod uses lo for the modulus
     int line = 0;
+    // `T as R` (M3): the representation chosen for T's values; empty = abstract (the tools
+    // choose). It never changes what a design means (formal/Strachey/Repr.lean).
+    std::string repr;
+    std::vector<E> rargs;
 };
 
 struct Port {
@@ -508,7 +513,7 @@ private:
             }
             nxt = case_of(cur, arms, line);
         }
-        auto tyname = std::make_shared<TyAst>(TyAst{TyK::Name, ename, nullptr, nullptr, line});
+        auto tyname = std::make_shared<TyAst>(TyAst{TyK::Name, ename, nullptr, nullptr, line, "", {}});
         d->regs.insert(d->regs.begin(), RegD{"state", tyname, st(states[0]), line});
         d->nexts.push_back({"state", sub(nxt), line});
         for (auto* v : {&d->lets, &d->assigns, &d->nexts, &d->asserts})
@@ -628,21 +633,36 @@ private:
     }
 
     T type() {
+        T base = base_type();
+        if (!at_id("as")) return base;
+        i_++;
+        auto t2 = std::make_shared<TyAst>(*base);
+        t2->line = t().line;
+        t2->repr = ident();
+        if (opt("(")) {
+            t2->rargs.push_back(expr());
+            while (opt(",")) t2->rargs.push_back(expr());
+            eat(")");
+        }
+        return t2;
+    }
+
+    T base_type() {
         int line = t().line;
         std::string n = ident();
         if (n == "Int" && opt("[")) {
             E lo = expr(); eat(".."); E hi = expr(); eat("]");
-            return std::make_shared<TyAst>(TyAst{TyK::Int, "", lo, hi, line});
+            return std::make_shared<TyAst>(TyAst{TyK::Int, "", lo, hi, line, "", {}});
         }
         if (n == "Mod" && opt("[")) {
             E m = expr(); eat("]");
-            return std::make_shared<TyAst>(TyAst{TyK::Mod, "", m, nullptr, line});
+            return std::make_shared<TyAst>(TyAst{TyK::Mod, "", m, nullptr, line, "", {}});
         }
         if (n == "Bits" && opt("[")) {   // M3: Bits[n] is Mod[2^n], with the bit operators
             E w = expr(); eat("]");
-            return std::make_shared<TyAst>(TyAst{TyK::Bits, "", w, nullptr, line});
+            return std::make_shared<TyAst>(TyAst{TyK::Bits, "", w, nullptr, line, "", {}});
         }
-        return std::make_shared<TyAst>(TyAst{TyK::Name, n, nullptr, nullptr, line});
+        return std::make_shared<TyAst>(TyAst{TyK::Name, n, nullptr, nullptr, line, "", {}});
     }
 
     E expr() {
@@ -1223,7 +1243,113 @@ public:
         writes.push_back(rec);
     }
 
+    // ---- representations (M3): `T as R`. The value set stays T's; R says how values are
+    // encoded, and is checked here against T. rns is realised by the proved decomposition
+    // (elaborate); the binary encodings take effect in a native lowering, and `strachey repr`
+    // reports them, with the tools' choice for abstract types.
+    struct Repr {
+        std::string kind;            // "" = abstract
+        std::vector<i64> args;       // twos/offset/binary: optional width; rns: moduli
+        int line = 0;
+        bool declared = false;
+    };
+    static int bits_for(u64 n) {     // bits to tell n values apart
+        int w = 0;
+        while (w < 64 && (u64(1) << w) < n) w++;
+        return w;
+    }
+    static int twos_width(const Type& t) {   // narrowest two's complement holding lo..hi
+        int w = 1;
+        while (w < 64 && !(t.lo >= -(i64(1) << (w - 1)) && t.hi <= (i64(1) << (w - 1)) - 1)) w++;
+        return w;
+    }
+    Repr repr_of(const T& t) {
+        if (!t->repr.empty()) {
+            Repr r;
+            r.kind = t->repr; r.line = t->line; r.declared = true;
+            for (auto& a : t->rargs) r.args.push_back(const_value(a, t->line));
+            return r;
+        }
+        if (t->k == TyK::Name)
+            if (auto* x = prog.types.get(t->name)) return repr_of(*x);
+        return {};
+    }
+    // Check r against ty; the encoding's width in bits.
+    int repr_width(const Type& ty, const Repr& r) {
+        const int line = r.line;
+        const std::string what = pretty(ty) + " as " + r.kind;
+        const u64 card = ty.card();
+        auto width_arg = [&](int need) {
+            if (r.args.size() > 1) serr(line, what + ": one width at most");
+            if (r.args.empty()) return need;
+            i64 w = r.args[0];
+            if (w < 1 || w > 64) serr(line, what + "(" + std::to_string(w) + "): the width must be 1..64");
+            if (w < need)
+                serr(line, what + "(" + std::to_string(w) + "): " + pretty(ty) + " needs " + std::to_string(need) +
+                               " bits");
+            return int(w);
+        };
+        if (r.kind == "twos") {
+            if (!is(ty, Kind::Int) && !is(ty, Kind::Mod)) serr(line, what + ": two's complement is for Int and Mod");
+            return width_arg(twos_width(ty));
+        }
+        if (r.kind == "binary") {
+            if (ty.lo < 0) serr(line, what + ": unsigned binary needs values >= 0 (use twos or offset)");
+            return width_arg(std::max(1, bits_for(u64(ty.hi) + 1)));
+        }
+        if (r.kind == "offset") {
+            if (is(ty, Kind::Bool)) serr(line, what + ": offset binary is for Int, Mod and enums");
+            return width_arg(std::max(1, bits_for(card)));
+        }
+        if (r.kind == "gray" || r.kind == "onehot") {
+            if (!r.args.empty()) serr(line, what + " takes no arguments");
+            if (is(ty, Kind::Bool)) serr(line, what + ": " + r.kind + " is for Int, Mod and enums");
+            if (r.kind == "gray") return std::max(1, bits_for(card));
+            if (card > 64) serr(line, what + ": one-hot needs " + std::to_string(card) + " bits (64 at most)");
+            return int(card);
+        }
+        if (r.kind == "rns") {
+            if (!is(ty, Kind::Mod))
+                serr(line, what + ": residues are realised for Mod[m] (the proved decomposition); write the value "
+                                  "as Mod[m] or use decompose");
+            if (r.args.size() < 2) serr(line, what + ": need at least two moduli");
+            i64 prod = 1;
+            int w = 0;
+            for (std::size_t a = 0; a < r.args.size(); ++a) {
+                if (r.args[a] < 2) serr(line, what + ": moduli must be >= 2");
+                for (std::size_t b = 0; b < a; ++b)
+                    if (std::gcd(r.args[a], r.args[b]) != 1)
+                        serr(line, what + ": " + std::to_string(r.args[b]) + " and " + std::to_string(r.args[a]) +
+                                       " are not coprime");
+                if (prod > ty.modulus()) break;
+                prod *= r.args[a];
+                w += bits_for(u64(r.args[a]));
+            }
+            if (prod != ty.modulus())
+                serr(line, what + ": the product of the moduli must be " + std::to_string(ty.modulus()) +
+                               " (the residues are then a ring isomorphism, formal/Strachey/Repr.lean)");
+            return w;
+        }
+        serr(line, "unknown representation " + r.kind + " (twos, binary, offset, gray, onehot, rns(m1, ..., mk))");
+    }
+    // The tools' choice for an abstract type: the narrowest binary encoding, preferring
+    // plain binary or two's complement (ring maps: no correction in arithmetic) on a tie.
+    static Repr choose(const Type& ty) {
+        Repr r;
+        int plain = ty.lo >= 0 ? std::max(1, bits_for(u64(ty.hi) + 1)) : twos_width(ty);
+        int off = std::max(1, bits_for(ty.card()));
+        r.kind = off < plain ? "offset" : ty.lo >= 0 ? "binary" : "twos";
+        r.args.push_back(off < plain ? off : plain);
+        return r;
+    }
+
     Type type(const T& t) {
+        Type ty = type_only(t);
+        if (!t->repr.empty()) repr_width(ty, repr_of(t));
+        return ty;
+    }
+
+    Type type_only(const T& t) {
         try {
             if (t->k == TyK::Int) return tint(const_value(t->lo, t->line), const_value(t->hi, t->line));
             if (t->k == TyK::Mod) return tmod(const_value(t->lo, t->line));
@@ -1786,25 +1912,47 @@ void check_system(const sg::Design& d) {
 
 }  // namespace
 
+namespace { std::string resolve_top(const Program& prog, const std::string& top_in); }
+
+// The residue representation asked for by a process's registers (its own and those of the
+// processes it inlines), if any: `reg acc: T` with T `as rns(m1, ..., mk)`.
+std::optional<Elaborator::Repr> rns_of(const Program& prog, Elaborator& el, const ProcDecl& pd, int depth = 0) {
+    if (depth > 64) return std::nullopt;
+    for (auto& rg : pd.regs) {
+        auto r = el.repr_of(rg.ty);
+        if (r.kind == "rns") return r;
+    }
+    for (auto& in : pd.insts)
+        if (auto* sub = prog.procs.get(in.proc))
+            if (auto r = rns_of(prog, el, **sub, depth + 1)) return r;
+    return std::nullopt;
+}
+
+std::string modlist(const std::vector<i64>& ms) {
+    std::string t;
+    for (auto m : ms) t += (t.empty() ? "" : ", ") + std::to_string(m);
+    return t;
+}
+
+// Realise `as rns(...)` on instance `inst` of process `pd`: the proved decomposition
+// (formal/Strachey/Crt.lean, Repr.lean: rns_refine), as `decompose inst by {...}` would.
+void apply_rns(sg::Design& d, const Program& prog, Elaborator& el, const ProcDecl& pd, const std::string& inst,
+               int line) {
+    auto r = rns_of(prog, el, pd);
+    if (!r) return;
+    try {
+        d = decompose(d, inst, r->args).design;
+    } catch (const Error& e) {
+        serr(r->line, "inst " + inst + " holds registers as rns(" + modlist(r->args) + "), but " + e.what());
+    }
+    (void)line;
+}
+
 sg::Design elaborate(const std::string& src, const std::string& top_in) {
     Program prog = Parser(src).program();
     Elaborator el(prog);
-    std::string top = top_in;
-    if (top.empty()) {
-        std::vector<std::string> systems, roots;
-        std::set<std::string> used;
-        for (auto& k : prog.procs.keys) {
-            auto& p = *prog.procs.get(k);
-            if (p->is_system) systems.push_back(k);
-            for (auto& in : p->insts) used.insert(in.proc);
-        }
-        if (!systems.empty()) roots = systems;
-        else
-            for (auto& k : prog.procs.keys)
-                if (!used.count(k)) roots.push_back(k);
-        if (roots.size() != 1) throw Error("say which design is the top (--top NAME)");
-        top = roots[0];
-    }
+    for (auto& k : prog.types.keys) el.type(*prog.types.get(k));   // every declared representation is checked
+    std::string top = resolve_top(prog, top_in);
     auto* dp = prog.procs.get(top);
     if (!dp) throw Error("no proc or system named " + top);
     const ProcDecl& decl = **dp;
@@ -1820,12 +1968,21 @@ sg::Design elaborate(const std::string& src, const std::string& top_in) {
             if (!found) serr(dc.line, "decompose: no instance " + dc.inst + " in " + decl.name);
             std::vector<i64> moduli;
             for (auto& m : dc.moduli) moduli.push_back(el.const_value(m, dc.line));
+            auto& sub = **prog.procs.get([&] {
+                for (auto& in : decl.insts)
+                    if (in.name == dc.inst) return in.proc;
+                return std::string();
+            }());
+            if (auto rr = rns_of(prog, el, sub))
+                serr(dc.line, "decompose " + dc.inst + ": its registers are already as rns(" + modlist(rr->args) +
+                                  "), which decomposes it");
             try {
                 d = decompose(d, dc.inst, moduli).design;
             } catch (const Error& e) {
                 serr(dc.line, std::string("decompose ") + dc.inst + ": " + e.what());
             }
         }
+        for (auto& in : decl.insts) apply_rns(d, prog, el, **prog.procs.get(in.proc), in.name, in.line);
     } else {
         d.procs.push_back(el.proc_graph(decl));
         sg::System& s = d.system;
@@ -1839,10 +1996,127 @@ sg::Design elaborate(const std::string& src, const std::string& top_in) {
             s.bind("u", p.name, src);
         }
         for (auto& p : decl.outputs) s.outputs.emplace_back(p.name, "u", p.name);
+        if (rns_of(prog, el, decl)) {
+            check_system(d);
+            sg::validate(d);
+            apply_rns(d, prog, el, decl, "u", decl.line);
+        }
     }
     check_system(d);
     sg::validate(d);
     return d;
+}
+
+namespace {
+
+std::string resolve_top(const Program& prog, const std::string& top_in) {
+    if (!top_in.empty()) return top_in;
+    std::vector<std::string> systems, roots;
+    std::set<std::string> used;
+    for (auto& k : prog.procs.keys) {
+        auto& p = *prog.procs.get(k);
+        if (p->is_system) systems.push_back(k);
+        for (auto& in : p->insts) used.insert(in.proc);
+    }
+    if (!systems.empty()) roots = systems;
+    else
+        for (auto& k : prog.procs.keys)
+            if (!used.count(k)) roots.push_back(k);
+    if (roots.size() != 1) throw Error("say which design is the top (--top NAME)");
+    return roots[0];
+}
+
+struct ReprReport {
+    const Program& prog;
+    Elaborator& el;
+    std::ostringstream out;
+    std::map<std::string, u64> state_bits;   // per process, with the processes it inlines
+    std::vector<std::string> order;
+
+    std::string row(const char* what, const std::string& name, const T& t, u64 words = 1, int* width = nullptr) {
+        Type ty = el.type(t);
+        auto r = el.repr_of(t);
+        int w = r.kind.empty() ? 0 : el.repr_width(ty, r);
+        if (r.kind.empty()) {
+            r = Elaborator::choose(ty);
+            w = int(r.args[0]);
+        }
+        std::string enc = r.kind;
+        if (r.kind == "rns") enc += "(" + modlist(r.args) + ")";
+        if (width) *width = w;
+        char buf[256];
+        std::string tname = pretty(ty) + (words > 1 ? "[" + std::to_string(words) + "]" : "");
+        std::string bits = std::to_string(w) + (words > 1 ? " x " + std::to_string(words) : "");
+        std::snprintf(buf, sizeof buf, "  %-4s %-12s %-18s %-16s %-10s %s\n", what, name.c_str(), tname.c_str(),
+                      enc.c_str(), bits.c_str(), r.declared ? "declared" : "chosen");
+        return buf;
+    }
+
+    u64 proc(const ProcDecl& pd, int depth = 0) {
+        if (auto it = state_bits.find(pd.name); it != state_bits.end()) return it->second;
+        if (depth > 64) serr(pd.line, "processes instantiate each other");
+        std::string text = "proc " + pd.name + "\n";
+        u64 bits = 0;
+        int w = 0;
+        for (auto& p : pd.inputs) text += row("in", p.name, p.ty);
+        for (auto& p : pd.outputs) text += row("out", p.name, p.ty);
+        for (auto& rg : pd.regs) {
+            text += row("reg", rg.name, rg.ty, 1, &w);
+            bits += u64(w);
+        }
+        for (auto& m : pd.mems) {
+            u64 n = u64(el.const_value(m.size, m.line));
+            text += row("mem", m.name, m.ty, n, &w);
+            bits += u64(w) * n;
+        }
+        for (auto& in : pd.insts) {
+            auto* sub = prog.procs.get(in.proc);
+            if (!sub || (*sub)->is_system) serr(in.line, "unknown process " + in.proc);
+            u64 sb = proc(**sub, depth + 1);
+            bits += sb;
+            text += "  inst " + in.name + " = " + in.proc + " (" + std::to_string(sb) + " state bits, inlined)\n";
+        }
+        if (auto rr = rns_of(prog, el, pd))
+            text += "  realised as " + std::to_string(rr->args.size()) + " residue processes, mod " +
+                    modlist(rr->args) + " (the proved decomposition)\n";
+        text += "  state: " + std::to_string(bits) + " bits\n";
+        state_bits[pd.name] = bits;
+        order.push_back(text);
+        return bits;
+    }
+};
+
+}  // namespace
+
+std::string representations(const std::string& src, const std::string& top_in) {
+    Program prog = Parser(src).program();
+    Elaborator el(prog);
+    for (auto& k : prog.types.keys) el.type(*prog.types.get(k));
+    std::string top = resolve_top(prog, top_in);
+    auto* dp = prog.procs.get(top);
+    if (!dp) throw Error("no proc or system named " + top);
+    const ProcDecl& decl = **dp;
+    ReprReport rep{prog, el, {}, {}, {}};
+    u64 total = 0;
+    std::string head;
+    if (decl.is_system) {
+        head = "system " + decl.name + "\n";
+        for (auto& p : decl.inputs) head += rep.row("in", p.name, p.ty);
+        for (auto& in : decl.insts) {
+            auto* sub = prog.procs.get(in.proc);
+            if (!sub || (*sub)->is_system) serr(in.line, "unknown process " + in.proc);
+            u64 b = rep.proc(**sub);
+            total += b;
+            head += "  inst " + in.name + " = " + in.proc + " (" + std::to_string(b) + " state bits)\n";
+        }
+    } else {
+        total = rep.proc(decl);
+    }
+    std::string text = "representations (declared with `as`, or chosen by the tools for abstract types)\n" +
+                       std::string("  kind name         type               encoding         bits\n") + head;
+    for (auto& t : rep.order) text += t;
+    text += "design state: " + std::to_string(total) + " bits\n";
+    return text;
 }
 
 sg::Design elaborate_file(const std::string& path, const std::string& top) {

@@ -1,0 +1,51 @@
+-- M3: representations chosen per value. A type says which values are allowed; `as R` says how
+-- they are encoded. Unannotated types are abstract: the tools choose (`strachey repr`).
+--
+--   twos [w]    two's complement          binary [w]   unsigned binary
+--   offset [w]  x - lo in binary          gray, onehot counters and enums
+--   rns(m1, ..., mk)  residues: for Mod[m] with pairwise coprime moduli whose product is m
+--
+-- A representation never changes what the design means (formal/Strachey/Repr.lean). Residues
+-- are realised now: every instance holding `as rns` registers is split by the proved
+-- decomposition (Crt.lean), as `decompose u by {mod 7, mod 11, mod 13}` does in
+-- examples/mac_split.strachey, so this design has mac_split's graph and checksums. The
+-- binary encodings are checked against each type's range and take effect in a native lowering.
+
+type Operand = Int[0..7] as binary(3)
+type Acc = Mod[1001] as rns(7, 11, 13)
+type Level = Int[-2048..2047] as twos
+enum Phase { Idle, Run, Hold, Done }
+
+proc mac(a: Operand, b: Operand, clr: Bool) -> (s: Acc) {
+  reg acc: Acc = 0
+  next acc = if clr then 0 else acc + a * b
+  s = acc
+}
+
+-- an observer that reads the accumulator over a registered link
+proc watch(s: Mod[1001]) -> (big: Bool) {
+  reg hit: Bool = false
+  next hit = val(s) >= 500
+  big = hit
+}
+
+-- representations that are checked and reported, but leave the graph as it is
+proc level(x: Level, go: Bool) -> (y: Level, p: Phase) {
+  reg peak: Level = -2048
+  reg ph: Phase as onehot = Phase.Idle
+  reg ticks: Int[1000..1003] = 1000
+  next peak = if x > peak then x else peak
+  next ph = if go then Phase.Run else ph
+  next ticks = wrap<Int[1000..1003]>(ticks + 1)
+  y = peak
+  p = ph
+}
+
+system mac_repr(a: Operand, b: Operand, clr: Bool, x: Level, go: Bool) -> (y: Mod[1001], big: Bool, pk: Level) {
+  inst u = mac(a, b, clr)
+  inst w = watch(u.s)
+  inst l = level(x, go)
+  y = u.s
+  big = w.big
+  pk = l.y
+}

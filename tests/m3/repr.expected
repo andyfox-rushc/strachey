@@ -1,0 +1,34 @@
+representations (declared with `as`, or chosen by the tools for abstract types)
+  kind name         type               encoding         bits
+system mac_repr
+  in   a            Int[0..7]          binary           3          declared
+  in   b            Int[0..7]          binary           3          declared
+  in   clr          Bool               binary           1          chosen
+  in   x            Int[-2048..2047]   twos             12         declared
+  in   go           Bool               binary           1          chosen
+  inst u = mac (11 state bits)
+  inst w = watch (1 state bits)
+  inst l = level (18 state bits)
+proc mac
+  in   a            Int[0..7]          binary           3          declared
+  in   b            Int[0..7]          binary           3          declared
+  in   clr          Bool               binary           1          chosen
+  out  s            Mod[1001]          rns(7, 11, 13)   11         declared
+  reg  acc          Mod[1001]          rns(7, 11, 13)   11         declared
+  realised as 3 residue processes, mod 7, 11, 13 (the proved decomposition)
+  state: 11 bits
+proc watch
+  in   s            Mod[1001]          binary           10         chosen
+  out  big          Bool               binary           1          chosen
+  reg  hit          Bool               binary           1          chosen
+  state: 1 bits
+proc level
+  in   x            Int[-2048..2047]   twos             12         declared
+  in   go           Bool               binary           1          chosen
+  out  y            Int[-2048..2047]   twos             12         declared
+  out  p            Phase              binary           2          chosen
+  reg  peak         Int[-2048..2047]   twos             12         declared
+  reg  ph           Phase              onehot           4          declared
+  reg  ticks        Int[1000..1003]    offset           2          chosen
+  state: 18 bits
+design state: 30 bits
