@@ -1,0 +1,133 @@
+// strachey: the host tool.
+//
+//   strachey compile  x.sg  -o x.sti          SG -> portable image
+//   strachey dump     x.sti                   canonical text form of an image
+//   strachey run      x.sti [options]         reduce on the host, print the checksum
+//   strachey decompose x.sg --inst u --by 7,11,13 -o y.sg
+//                                             parallel decomposition by congruences (spec §5)
+//   strachey sg       x.sg                    parse and re-print SG
+//
+// Run options: --ticks N --lanes N --seed N --threads N --check --trace N
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <thread>
+
+#include "strachey/decompose.hpp"
+#include "strachey/image.hpp"
+#include "strachey/reduce.hpp"
+#include "strachey/sg.hpp"
+
+using namespace strachey;
+
+namespace {
+
+int usage() {
+    std::fprintf(stderr,
+                 "usage: strachey compile x.sg -o x.sti\n"
+                 "       strachey dump x.sti\n"
+                 "       strachey decompose x.sg --inst U --by D1,D2,... [-o y.sg]\n"
+                 "       strachey run x.sti [--ticks N] [--lanes N] [--seed N] [--threads N|auto] [--check] [--trace N]\n");
+    return 2;
+}
+
+bool ends_with(const std::string& s, const std::string& suf) {
+    return s.size() >= suf.size() && s.compare(s.size() - suf.size(), suf.size(), suf) == 0;
+}
+
+Image load(const std::string& path) {
+    if (ends_with(path, ".sg")) return compile(sg::read_file(path));
+    return decode(read_file(path));
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 3) return usage();
+    std::string cmd = argv[1], file = argv[2];
+    try {
+        if (cmd == "compile") {
+            std::string out;
+            for (int i = 3; i < argc; ++i)
+                if (!std::strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
+                else return usage();
+            if (out.empty()) out = file.substr(0, file.rfind('.')) + ".sti";
+            auto bytes = encode(compile(sg::read_file(file)));
+            write_file(out, bytes);
+            std::printf("wrote %s (%zu bytes)\n", out.c_str(), bytes.size());
+        } else if (cmd == "dump") {
+            std::cout << dump(load(file));
+        } else if (cmd == "run") {
+            RunOptions o;
+            for (int i = 3; i < argc; ++i) {
+                std::string a = argv[i];
+                auto num = [&]() -> u64 {
+                    if (i + 1 >= argc) throw Error("missing value for " + a);
+                    return std::stoull(argv[++i]);
+                };
+                if (a == "--ticks") o.ticks = num();
+                else if (a == "--lanes") o.lanes = num();
+                else if (a == "--seed") o.seed = num();
+                else if (a == "--trace") o.trace = num();
+                else if (a == "--check") o.check_types = true;
+                else if (a == "--threads") {
+                    if (i + 1 < argc && !std::strcmp(argv[i + 1], "auto")) { ++i; o.threads = std::thread::hardware_concurrency(); }
+                    else o.threads = static_cast<unsigned>(num());
+                } else return usage();
+            }
+            Image im = load(file);
+            RunResult r = run(im, o);
+            std::cout << r.trace;
+            if (r.failed) {
+                std::printf("FAILED at tick %llu lane %llu: %s\n", (unsigned long long)r.fail_tick,
+                            (unsigned long long)r.fail_lane, r.failure.c_str());
+                return 1;
+            }
+            std::printf("checksum %016llx  ticks=%llu lanes=%llu seed=%llu  threads=%u  reductions=%llu  %.3fs\n",
+                        (unsigned long long)r.checksum, (unsigned long long)o.ticks, (unsigned long long)o.lanes,
+                        (unsigned long long)o.seed, o.threads, (unsigned long long)r.reductions, r.seconds);
+        } else if (cmd == "decompose") {
+            std::string inst, out;
+            std::vector<i64> by;
+            for (int i = 3; i < argc; ++i) {
+                std::string a = argv[i];
+                if (i + 1 >= argc) return usage();
+                if (a == "--inst") inst = argv[++i];
+                else if (a == "-o") out = argv[++i];
+                else if (a == "--by") {
+                    std::string list = argv[++i];
+                    for (std::size_t p = 0; p <= list.size();) {
+                        std::size_t c = list.find(',', p);
+                        if (c == std::string::npos) c = list.size();
+                        by.push_back(std::stoll(list.substr(p, c - p)));
+                        p = c + 1;
+                    }
+                } else return usage();
+            }
+            if (inst.empty() || by.empty()) return usage();
+            DecomposeResult r = decompose(sg::read_file(file), inst, by);
+            std::string text;
+            std::istringstream cs(r.certificate);
+            for (std::string line; std::getline(cs, line);) text += "# " + line + "\n";
+            text += sg::write(r.design);
+            if (out.empty()) std::cout << text;
+            else {
+                std::ofstream f(out);
+                f << text;
+                std::fprintf(stderr, "%s", r.certificate.c_str());
+                std::fprintf(stderr, "wrote %s\n", out.c_str());
+            }
+        } else if (cmd == "sg") {
+            std::cout << sg::write(sg::read_file(file));
+        } else {
+            return usage();
+        }
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "strachey: %s\n", e.what());
+        return 1;
+    }
+    return 0;
+}

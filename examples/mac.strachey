@@ -1,0 +1,33 @@
+-- M1 thin slice: a multiply-accumulate in a single Mod[1001] accumulator.
+--
+-- Written as one sequential process. It is never split by hand: the toolchain
+-- splits it into three independent residue processes (mod 7, 11, 13), which
+-- run in parallel and are carry-free. The split is proved in Lean
+-- (formal/Strachey/Crt.lean: mac_decomposition), not checked by simulation alone:
+--
+--   strachey decompose mac.sg --inst u --by 7,11,13 -o mac_rns.sg
+--
+-- (The source-level form `decompose u by {mod 7, mod 11, mod 13}` (spec §5.6) arrives
+-- with the C++ front end in M3.)
+
+type Operand = Int[0..7]
+
+proc mac(a: Operand, b: Operand, clr: Bool) -> (s: Mod[1001]) {
+  reg acc: Mod[1001] = 0
+  next acc = if clr then 0 else acc + a * b
+  s = acc
+}
+
+-- an observer that reads the accumulator over a registered link
+proc watch(s: Mod[1001]) -> (big: Bool) {
+  reg hit: Bool = false
+  next hit = val(s) >= 500
+  big = hit
+}
+
+system mac_top(a: Operand, b: Operand, clr: Bool) -> (y: Mod[1001], big: Bool) {
+  inst u = mac(a, b, clr)
+  inst w = watch(u.s)
+  y = u.s
+  big = w.big
+}

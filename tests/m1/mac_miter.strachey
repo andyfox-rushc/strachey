@@ -1,0 +1,26 @@
+-- Equivalence miter for the M1 decomposition (tests/m1/run.sh).
+--
+-- u and v are the same Mod[1001] accumulator. The test decomposes v only (into mod 7, 11
+-- and 13 lanes); `strachey decompose` rewrites the monitor to read v's lanes and rebuild v's
+-- value by CRT. Model checking then proves `same` in every reachable state under every input
+-- sequence, i.e. the decomposed process is equivalent to the original, exhaustively.
+
+type Operand = Int[0..7]
+
+proc mac(a: Operand, b: Operand, clr: Bool) -> (s: Mod[1001]) {
+  reg acc: Mod[1001] = 0
+  next acc = if clr then 0 else acc + a * b
+  s = acc
+}
+
+proc monitor(x: Mod[1001], y: Mod[1001]) -> (ok: Bool) {
+  assert same: x == y
+  ok = x == y
+}
+
+system miter(a: Operand, b: Operand, clr: Bool) -> (ok: Bool) {
+  inst u = mac(a, b, clr)
+  inst v = mac(a, b, clr)
+  inst m = monitor(u.s, v.s)
+  ok = m.ok
+}

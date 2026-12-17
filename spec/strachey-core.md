@@ -248,6 +248,21 @@ Instantiating a template copies its nodes into the heap, replacing `ARG` with th
 
 A canonical **text dump** (`strachey dump x.sti`) exists for diffing and review. It is part of the conformance tests.
 
+### 6.5 Version 0.1 as implemented
+
+`cpp/src/image.cpp` is the reference encoder and decoder for 0.1. It fixes these points the draft left open:
+
+* **Step template.** Each process has one template, `step_<proc>`. Its arguments are the registers, in order, then the inputs, in order. Its root is a `CON` tuple:
+  `(next_0 … next_{R−1}, out_0 … out_{O−1}, assert_0 … assert_{A−1}, obligation_0 …)`.
+  The obligations are the `narrow` nodes. Listing them in the root means that every executor evaluates them, so every executor reports the same failure, whatever its reduction order. A failure is reported for the first tick, and within it for the first instance.
+* **`PRI` payload.** Bits 0–7 hold the operator (the §3.1 numbering, append-only). Bits 8–39 hold the result-type id.
+* **Operands.** A template node's head is `PRI` or `CON` (`FUN` is reserved for M2). Its operands are `INT`, `ARG` or `LOC`, and a `LOC` operand must name an *earlier* local, which is F2 at the image level.
+* **Sections emitted.** 0.1 emits `TYPE`, `SCMB`, `PROC`, `SYST`, `IOPT` and `PROV`:
+  * `CNST` is not needed, because every constant fits an `INT` atom;
+  * `SYMB` is not needed, because names travel in `PROC` and `SYST`;
+  * a decomposition's certificate travels in the SG header comment and in `PROV`, not in `DCMP`.
+* **Heap bound.** The bound is not stored, because it is computable at load from `SCMB`. One instantiation of a template needs Σ (node size) words. A core needs this for the largest template it is given, since a core reduces its instances one at a time.
+
 ---
 
 ## 7. What M1 implements

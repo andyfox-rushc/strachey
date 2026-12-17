@@ -79,7 +79,7 @@ Each milestone cuts through all components at increasing scale. Each ends with a
 ### M0: groundwork
 - Repository: `~/language_ideas/strachey` (GitHub `andyfox-rushc/strachey`); the prototype imported into `strachey-0.1/` without build outputs and renamed from Weft throughout. *(done 2026-12-16)*
 - Install Lean 4 (elan) and Z3 (Z3 needs `sudo apt install z3`, which the user runs). *(Lean 4.37.0 + Mathlib done 2026-12-16; Z3 pending)*
-- Create the layout above, plus top-level `make` / CMake targets. *(top-level `make check` done; `cpp/`, `rtl/`, `platform/` arrive with their M1 code)*
+- Create the layout above, plus top-level `make` / CMake targets. *(top-level `make check` done; `cpp/` done; `rtl/`, `platform/` arrive with their M1 code)*
 - Write `spec/strachey-core.md` v0.1: FCore syntax, types and synchronous semantics, and partitions with the decomposition theorem stated. Draft the `.sti` image format. *(done 2026-12-16)*
 - **Accept:** a clean repository; the prototype's 26 tests green; empty Lean, C++ and RTL builds succeed in CI-style `make check`.
 
@@ -89,11 +89,11 @@ One design carries everything: the `Mod[1001]` multiply–accumulate, written on
 | part | M1 scope |
 |---|---|
 | 1 formal | Lean: FCore subset (ints, mods, bools, `case`, `reg`); the tick semantics; **the decomposition theorem** in general form (substitution-property partitions with meet = identity ⇒ parallel realisation), and the CRT instance discharging the `mac` decomposition. *Done 2026-12-16: Theorem 7 (lattice and quotient-function forms) and the CRT instance, standard axioms only. Remaining: FCore syntax and tick semantics in Lean.* |
-| 2 host | C++: a parser for the M1 subset → FCore → `.sti`; a template-instantiation **reducer**; the stimulus and checksum discipline; `strachey run`. |
+| 2 host | C++: a parser for the M1 subset → FCore → `.sti`; a template-instantiation **reducer**; the stimulus and checksum discipline; `strachey run`. *Done 2026-12-16, except the parser: `cpp/` has the SG reader, the `.sti` encoder, decoder and dump, and a threaded graph reducer whose checksums equal the reference interpreter's on every example at 1 and 4 threads (`tests/m1/run.sh`). For M1 the source is elaborated by the prototype's tested front end (`strachey-0.1`, `.strachey` → SG); the C++ parser moves to M3 with the full front end.* |
 | 3 FPGA engine | Verilog: a **parallel graph-reduction engine** with 1–4 cores over a shared banked heap in BRAM, a tick barrier and simple work distribution. It runs in Verilator first. |
 | 4 driver | `libstracheydev`: framed protocol (load, run, status, read) over pty-sim and UART. |
 | 5 prompt | Host-side REPL only, with the same commands the monitor will implement in M2. |
-| 6 transformations | `decompose`, checked by computation and the Lean lemma; it emits three parallel processes. |
+| 6 transformations | `decompose`, checked by computation and the Lean lemma; it emits three parallel processes. *Done 2026-12-16: `strachey decompose x.sg --inst u --by 7,11,13` pushes q_d through the ring fragment, emits carry-free lanes and a CRT reconstruction, rewrites registered consumers, and refuses anything outside the proved fragment. Checked three ways: checksums, an exhaustive model-checked miter (1001 states), and a negative control.* |
 | 7 portability | Platform layers `verilator` and `ac701`, plus a second vendor family in synthesis and simulation only (Yosys `synth_gowin` or `synth_intel`, with a sim top). |
 
 - **Accept:**
