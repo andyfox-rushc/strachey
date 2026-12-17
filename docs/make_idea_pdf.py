@@ -34,7 +34,9 @@ cellb = ParagraphStyle("cellb", parent=cell, fontName="Sans-Bold")
 h1 = ParagraphStyle("h1", fontName="Sans-Bold", fontSize=19, leading=24, textColor=INK, spaceAfter=4)
 sub = ParagraphStyle("sub", fontName="Sans", fontSize=10.5, leading=14, textColor=MUTED, spaceAfter=14)
 h2 = ParagraphStyle("h2", fontName="Sans-Bold", fontSize=12.5, leading=16, textColor=ACCENT,
-                    spaceBefore=10, spaceAfter=4)
+                    spaceBefore=10, spaceAfter=4, keepWithNext=1)
+h3 = ParagraphStyle("h3", fontName="Sans-Bold", fontSize=10.5, leading=14, textColor=INK,
+                    spaceBefore=10, spaceAfter=4, keepWithNext=1)
 bullet = ParagraphStyle("bullet", parent=body, leftIndent=12, bulletIndent=2, spaceAfter=3)
 code = ParagraphStyle("code", fontName="Mono", fontSize=8.2, leading=10.8, textColor=INK,
                       backColor=SHADE, borderPadding=(6, 6, 6, 6), leftIndent=6, rightIndent=6,
@@ -57,6 +59,16 @@ def table(rows, widths, header=True):
     if header:
         st += [("LINEBELOW", (0, 0), (-1, 0), 0.9, INK)]
     t.setStyle(TableStyle(st))
+    return t
+
+
+def numtable(rows, widths):
+    """A table of figures: the first column is text, the others right-aligned numbers."""
+    t = table(rows, widths)
+    t.setStyle(TableStyle([("ALIGN", (1, 0), (-1, -1), "RIGHT")]))
+    for row in t._cellvalues:
+        for c in row[1:]:
+            c.style = ParagraphStyle("num", parent=c.style, alignment=2)
     return t
 
 
@@ -200,7 +212,7 @@ def build(out):
     TW = A4[0] - 40 * mm
     s = []
     s.append(P("Strachey: interpreting hardware designs on an FPGA", h1))
-    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  with progress to M4", sub))
+    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  progress to M4, as of 17 December 2026", sub))
 
     s.append(P("The language is named <b>Strachey</b>, after Christopher Strachey (1916–1975), the English "
                "computer scientist who, with Dana Scott, founded denotational semantics: the idea that a program "
@@ -222,6 +234,13 @@ def build(out):
         "A design is compiled <b>once</b> into a portable image that runs <b>unchanged on any FPGA</b>: "
         "only a thin platform layer differs between FPGAs, and moving a design to another FPGA needs no "
         "recompilation and no vendor tools."))
+
+    s.append(P("<b>Where it stands (17 December 2026).</b> Milestones M0\u2013M3 are done: the core semantics and "
+               "portable image, the Lean proofs, the C++ host and front end, the graph-reduction engine on the AC701, "
+               "and the prompt on the FPGA, where machines are entered symbolically and decomposed with Lean "
+               "certificates. One compiled image gives the same checksum on the host, the Lean oracle, the engine "
+               "and the board. M4, the engine\u2019s speed, is in progress: 8 cores now beat one host thread on "
+               "the largest design, but the \u2265\u2009100\u00d7 ambition is still far off. Details are at the end.", callout))
 
     s.append(P("Why", h2))
     s.append(table([
@@ -314,7 +333,10 @@ def build(out):
          "Symbolic simulation, checking an algorithm for all inputs, proofs."],
     ], [TW * 0.27, TW * 0.40, TW * 0.33]))
     s.append(P("Changing a representation never changes what a design means: every encoding must agree with the "
-               "exact mathematical value, and that is a theorem, not a hope.", small))
+               "exact mathematical value, and that is a theorem, not a hope. <i>Built so far:</i> exact ranged and "
+               "modular types, <font name='Mono'>Bits[n]</font>, and RNS by <font name='Mono'>decompose</font>, "
+               "with two\u2019s complement and RNS refinement proved in Lean. The <font name='Mono'>as \u2026</font> "
+               "declarations, abstract and <font name='Mono'>Sym</font> types are planned.", small))
 
     s.append(P("Symbolic entry: from formal languages to logic to the FPGA", h2))
     s.append(P("A central aim is to <b>connect formal language theory to logic design to FPGA realisation</b>. "
@@ -343,7 +365,9 @@ def build(out):
         "encode Phase            -- left open: optimal state assignment by the tools\n"
         "-- or: encode Phase as onehot | gray | binary | partitions { ... }", code),
         P("Illustrative syntax. The machine runs on the interpreter as written, with its states as names. "
-          "Nothing needs to be encoded just to run it.", small)]))
+          "Nothing needs to be encoded just to run it. The syntax built in M2 "
+          "(<font name='Mono'>examples/machines.strachey</font>) enters a machine as states and transitions, "
+          "as a state table or with <font name='Mono'>case</font>; <font name='Mono'>encode</font> comes with M5.", small)]))
     s.append(table([
         ["Source", "Key idea", "Role in Strachey"],
         ["Dana Scott, <i>Data Types as Lattices</i> (1976); Scott and Strachey's denotational semantics",
@@ -411,20 +435,33 @@ def build(out):
           "is the carry. The lattice says, formally, how much parallelism a design has.", small)]))
     s.append(KeepTogether([P("In Strachey the designer can <b>impose</b> a structure, and the tools <b>prove</b> it:", body),
         Preformatted(
-        "proc mac(a: Int[0..7], b: Int[0..7], clr: Bool) -> (r: Mod[1001]) {\n"
+        "proc mac(a: Int[0..7], b: Int[0..7], clr: Bool) -> (s: Mod[1001]) {\n"
         "  reg acc: Mod[1001] = 0\n"
         "  next acc = if clr then 0 else acc + a * b      -- written once, no channels\n"
-        "  r = acc\n"
+        "  s = acc\n"
         "}\n"
-        "decompose mac.acc by { mod 7, mod 11, mod 13 }   -- impose a structure\n"
+        "system mac_split(a: Int[0..7], b: Int[0..7], clr: Bool) -> (y: Mod[1001]) {\n"
+        "  inst u = mac(a, b, clr)\n"
+        "  y = u.s\n"
+        "  decompose u by {mod 7, mod 11, mod 13}       -- impose a structure\n"
+        "}\n"
         "\n"
-        "strachey> :check-decomposition mac\n"
-        "  mod 7, mod 11, mod 13 respect +, * and the next-state function   proved\n"
-        "  meet = identity (7 * 11 * 13 = 1001)                              proved\n"
-        "  => 3 parallel processes: Mod[7], Mod[11], Mod[13]; one map back (CRT)", code),
-        P("Illustrative. The prototype's RNS example wrote its three channels out by hand; here they are "
-          "derived and proved. The same command applies to a state machine (Hartmanis–Stearns) or a logic "
-          "function (Ashenhurst).", small)]))
+        "$ strachey compile mac_split.strachey -o mac_split.sti\n"
+        "$ strachey dump mac_split.sti | grep ^proc\n"
+        "proc mac__mod7 step 0\n"
+        "proc mac__mod11 step 1\n"
+        "proc mac__mod13 step 2\n"
+        "proc mac__crt step 3                             -- the one map back\n"
+        "$ strachey run mac.sti --ticks 1000                         # undecomposed\n"
+        "checksum e5f41ef6a5de89db  ticks=1000 ...\n"
+        "$ engine_sim_4 mac_split.sti --ticks 1000                   # engine RTL, 4 cores\n"
+        "checksum e5f41ef6a5de89db  ticks=1000 ... cores=4 ...", code),
+        P("Real since M3, shortened from <font name='Mono'>examples/mac_split.strachey</font>. The front end "
+          "applies the transformation that Lean proves (<font name='Mono'>mac_decomposition</font> in "
+          "<font name='Mono'>Crt.lean</font>, <font name='Mono'>rns_refine</font> in "
+          "<font name='Mono'>Repr.lean</font>): the accumulator becomes three carry-free processes and a "
+          "map back, and the outputs are unchanged. The prompt does the same for a state machine "
+          "(Hartmanis\u2013Stearns), as the session below shows; logic functions (Ashenhurst) follow in M5.", small)]))
     s.append(P("So the decomposition theorem is the formal route from a design to parallel hardware:", body))
     s.append(B("Partitions are chosen by the designer, or found by the tools by searching the lattice."))
     s.append(B("Their validity (the substitution property and the meet) is decidable for finite types, so it is "
@@ -451,8 +488,7 @@ def build(out):
                "folding <font name='Mono'>map&nbsp;n&nbsp;f</font> into one <font name='Mono'>f</font> used <i>n</i> times. "
                "These rewrite a design to fit a particular FPGA without changing its meaning."))
 
-    s.append(P("The seven parts of the system", h2))
-    s.append(table([
+    s.append(KeepTogether([P("The seven parts of the system", h2), table([
         ["#", "Part", "What it does", "Runs on"],
         ["1", "Formal definition", "The language and graph, with semantics that translate directly to a proof assistant.", "Paper and Lean 4"],
         ["2", "Host execution unit", "A C++ environment that runs designs (concrete and symbolic), with a prompt.", "x86 host"],
@@ -461,7 +497,7 @@ def build(out):
         ["5", "FPGA run-time system", "Gives the user a prompt on the host to interact with the FPGA as with a functional interpreter.", "FPGA (monitor)"],
         ["6", "Transformations", "μFP-style rewrites that optimise a design. FPGA-specific choices are made by the engine when it loads or runs the image, so the image stays portable.", "Host and FPGA"],
         ["7", "Portability", "A thin platform layer per FPGA. Compiled designs run on the AC701, Altera, Gowin and others without recompilation.", "Platform layers"],
-    ], [TW * 0.05, TW * 0.22, TW * 0.53, TW * 0.20]))
+    ], [TW * 0.05, TW * 0.22, TW * 0.53, TW * 0.20])]))
 
     s.append(KeepTogether([P("A session at the FPGA prompt", h2),
         P("A real transcript (M2), from the prompt running on the FPGA's own RISC-V monitor; the same "
@@ -592,11 +628,30 @@ def build(out):
          "<b>In progress.</b> The Lean semantics evaluates a template\u2019s locals in order, so the new core streams them "
          "through a six-stage pipeline with forwarding, about one node a cycle. A radix-16 divider, shared code tables and "
          "a controller that draws stimulus while the cores evaluate come with it. Per core the engine is 3.5\u20137\u00d7 faster "
-         "than in M1, and an 8-core AC701 build met 80 MHz after placement. On a 64-cell ring, 8 cores run 1.5\u00d7 faster "
-         "than one host thread. On small designs the engine is still 2\u20136\u00d7 slower, because per-job overhead dominates. "
+         "than in M1, and the copies between ticks now stream one word a cycle. An 8-core AC701 build met 80 MHz after "
+         "placement. On a 64-cell ring, 8 cores run 1.4\u20131.8\u00d7 faster than one host thread. On small designs "
+         "the engine is still 2\u20137\u00d7 slower, because the cost of starting each job dominates. "
          "<i>Finding:</i> the \u2265\u2009100\u00d7 ambition is far off; the next steps are known and measured."],
         ["M5\u2013M7", "Not started: logic decomposition, other vendors, HDL front end, processor array."],
     ], [TW * 0.24, TW * 0.76]))
+
+    s.append(KeepTogether([P("M4 benchmark: ticks per second", h3),
+        numtable([
+            ["Design (nodes per tick)", "Host, 1 thread", "M1 engine, 1 core", "Engine, 1 core", "4 cores", "8 cores"],
+            ["ring64 (1536)", "40,404", "2,189", "7,774", "29,781", "<b>56,379</b>"],
+            ["mac_split (32)", "1,438,849", "\u2014", "281,416", "390,433", "390,443"],
+            ["fir (8)", "5,263,158", "206,000", "763,964", "763,964", "763,964"],
+            ["traffic (32)", "1,470,588", "96,000", "503,322", "503,322", "503,322"],
+            ["fifo (165)", "294,985", "21,000", "168,148", "168,169", "168,169"],
+            ["bits (304)", "180,180", "12,500", "56,599", "56,599", "56,599"],
+        ], [TW * 0.22, TW * 0.16, TW * 0.17, TW * 0.15, TW * 0.15, TW * 0.15]),
+        Spacer(1, 5),
+        P("<font name='Mono'>tests/m4/bench.sh 1 4 8</font>. The engine\u2019s figures are exact cycle counts from the "
+          "Verilator model at 80 MHz, which M1\u2019s board run matched to the cycle; every run checks its checksum "
+          "against the host\u2019s. The host\u2019s figures vary by 10\u201325% between runs on a shared machine. Only "
+          "ring64 has enough independent instances to use many cores; the small designs are bound by the cost of "
+          "starting each job, which is M4\u2019s next step. The full table is in "
+          "<font name='Mono'>docs/plan.md</font>.", small)]))
 
     s.append(P("Background reading", h2))
     for ref in [
@@ -619,7 +674,7 @@ def build(out):
     def footer(canv, doc_):
         canv.saveState()
         canv.setFont("Sans", 7.5); canv.setFillColor(MUTED)
-        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M4)")
+        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M4, 17 December 2026)")
         canv.drawRightString(A4[0] - 20 * mm, 10 * mm, f"{doc_.page}")
         canv.restoreState()
 
