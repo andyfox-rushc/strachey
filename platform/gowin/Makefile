@@ -6,7 +6,7 @@
 ROOT   := $(abspath ../..)
 RTL    := $(ROOT)/rtl
 ENGINE := $(RTL)/engine/strachey_engine.v $(RTL)/engine/strachey_core.v $(RTL)/engine/strachey_codebank.v $(RTL)/engine/strachey_alu.v \
-          $(RTL)/engine/strachey_div.v $(RTL)/engine/strachey_hash.v
+          $(RTL)/engine/strachey_div.v $(RTL)/engine/strachey_hash.v $(RTL)/engine/strachey_bgunit.v
 SYSTEM := $(RTL)/strachey_engine_system.v $(RTL)/link/strachey_uart.v $(RTL)/link/strachey_uart_bridge.v \
           $(RTL)/link/strachey_bus_arb.v $(ENGINE)
 CELLS  := $(shell yosys-config --datdir)/gowin/cells_sim.v

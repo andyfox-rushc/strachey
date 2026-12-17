@@ -634,9 +634,11 @@ def build(out):
          "a controller that draws stimulus while the cores evaluate come with it. Per core the engine is 3.5\u20137\u00d7 faster "
          "than in M1, and the copies between ticks now stream one word a cycle. Memories are carried by the image and kept "
          "in the engine\u2019s block RAM: a read is one node, and writes are applied in place after the tick\u2019s reads, "
-         "with Lean proving this is the memory\u2019s function-update semantics. An 8-core AC701 build met 80 MHz after "
-         "placement. On a 64-cell ring, 8 cores run 1.4\u20131.8\u00d7 faster than one host thread. On small designs "
-         "the engine is still 2\u20137\u00d7 slower, because the cost of starting each job dominates. "
+         "with Lean proving this is the memory\u2019s function-update semantics. Four background units draw the stimulus "
+         "and fold the checksum for different ports at once (1.7\u20133.1\u00d7 on designs with many ports). An 8-core "
+         "AC701 build met 80 MHz after placement. On a 64-cell ring, 8 cores run 1.3\u20131.8\u00d7 faster than one "
+         "host thread. On small designs the engine is still 1.2\u20138\u00d7 slower, because the cost of starting each "
+         "job dominates. "
          "<i>Finding:</i> the \u2265\u2009100\u00d7 ambition is far off; the next steps are known and measured."],
         ["M5\u2013M7", "Not started: logic decomposition, other vendors, HDL front end, processor array."],
     ], [TW * 0.24, TW * 0.76]))
@@ -644,12 +646,13 @@ def build(out):
     s.append(KeepTogether([P("M4 benchmark: ticks per second", h3),
         numtable([
             ["Design (nodes per tick)", "Host, 1 thread", "M1 engine, 1 core", "Engine, 1 core", "4 cores", "8 cores"],
-            ["ring64 (1536)", "40,404", "2,189", "7,774", "29,781", "<b>56,379</b>"],
-            ["mac_split (32)", "1,438,849", "\u2014", "281,416", "390,433", "390,443"],
-            ["fir (8)", "5,263,158", "206,000", "763,964", "763,964", "763,964"],
-            ["traffic (32)", "1,470,588", "96,000", "503,322", "503,322", "503,322"],
-            ["fifo (22)", "1,459,854", "21,000", "177,114", "177,122", "177,122"],
-            ["bits (304)", "180,180", "12,500", "56,599", "56,599", "56,599"],
+            ["ring64 (1536)", "43,956", "2,189", "7,774", "29,781", "<b>56,379</b>"],
+            ["mac_split (32)", "1,459,854", "\u2014", "281,513", "699,316", "823,995"],
+            ["fir (8)", "5,882,353", "206,000", "763,946", "763,946", "763,946"],
+            ["traffic (32)", "1,652,893", "96,000", "869,008", "869,008", "869,008"],
+            ["fifo (22)", "1,769,912", "21,000", "540,895", "551,405", "551,405"],
+            ["bits (304)", "201,816", "12,500", "56,612", "56,612", "56,612"],
+            ["histogram (56)", "727,273", "\u2014", "203,993", "344,969", "344,997"],
         ], [TW * 0.22, TW * 0.16, TW * 0.17, TW * 0.15, TW * 0.15, TW * 0.15]),
         Spacer(1, 5),
         P("<font name='Mono'>tests/m4/bench.sh 1 4 8</font>. The engine\u2019s figures are exact cycle counts from the "

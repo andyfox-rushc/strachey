@@ -68,7 +68,7 @@ make -C platform/verilator build/engine_sim_8
 tests/m4/bench.sh 1 4 8                   # ticks/s: host (1 thread) against 1, 4, 8 cores
 ```
 
-Memories live in the block RAM of the core that runs their instance: a read is one node, and writes are applied in place after the tick's reads (`examples/histogram.strachey`). On a 64-cell ring, 8 cores run at 56,400 ticks/s, about 1.4× one host thread. On small designs the engine is still 2–7× slower than the host: there, the cost of starting each job (header, arguments, root tuple) dominates. `docs/plan.md` has the full table and the next steps.
+Memories live in the block RAM of the core that runs their instance: a read is one node, and writes are applied in place after the tick's reads (`examples/histogram.strachey`). On a 64-cell ring, 8 cores run at 56,400 ticks/s, about 1.4× one host thread. Four background units draw the stimulus and fold the checksum for different ports at once. On small designs the engine is still 1.2–8× slower than the host: there, the cost of starting each job (header, arguments, root tuple) dominates. `docs/plan.md` has the full table and the next steps.
 
 ## The prompt on the FPGA (M2)
 

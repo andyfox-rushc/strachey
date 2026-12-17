@@ -189,32 +189,33 @@ One design carries everything: the `Mod[1001]` multiply–accumulate, written on
   - *Divider.* `rtl/engine/strachey_div.v`, radix 16 (four quotient bits a step from precomputed multiples), takes 17.4 cycles on average against 65 before. `platform/verilator/div_test` checks 200,000 divisions against integer arithmetic.
   - *Code bank.* The code, root, template and type tables live in one true dual-port block RAM per pair of cores (`strachey_codebank.v`), which halves their block RAM.
   - *Controller.* A profile showed the cores running only 23–39% of a small design's tick. The rest went on two hashes and a division per input and two hashes per output. The inner hash of each pair depends on the lane only, so it is computed once per lane. A background unit folds tick t−1's outputs into the checksum and draws tick t+1's stimulus while the cores evaluate tick t. Between ticks only copies remain: outputs, registers and the buffered stimulus. These are streamed one word a cycle, an address issued each cycle and its data written two cycles later (four for outputs, which take two reads in a row). The checksum is a sum, so the folding order does not change it.
+  - *Background units.* Every input costs a hash and a division a tick, and every output a hash. One unit did them one after another, and on designs with many ports it took longer than the cores (histogram: about 636 cycles a tick against 90). Now `NBG` units (`rtl/engine/strachey_bgunit.v`, 4 by default) share the ports, port k going to unit k mod NBG, each with its own hash unit, divider and slice of the per-lane tables, so the tables do not grow. The units also compute the per-lane inner hashes. Each folds its outputs' terms into the checksum, which is a sum, so the order of the terms does not matter, and each writes its own bank of the drawn stimulus.
   - *Timing.* A routed 8-core build first missed 80 MHz by 6.2 ns. `make -C platform/ac701 analyse` (placement only, about 20 minutes) found the paths: the engine's choice of the first failure across cores (now a scan, one core a cycle, only in a failing tick) and the core's execute stage (now split into E1 and E2, with madd/msub as one carry chain). After placement 8 cores had +1.1 ns of slack, using 60% of the LUTs, 98% of the block RAM (357 of 365) and 19% of the DSPs (before the controller change). A routed build with the current controller is being confirmed.
   - *Tests.* `make m4` (`tests/m4/run.sh`): the divider, 300 random programs (from the language fuzz, and wide arithmetic at range edges) on 1 and 4 cores against the host, and the choice of the first failure when instances on several cores fail in one tick (instance and value, which M1's check does not compare). Mutants without the new forwarding, or taking the last failing core, fail these tests. M1's executors and M2's prompt (with regenerated cycle counts) agree.
   - *Benchmark* (`tests/m4/bench.sh 1 4 8`: ticks/s; the engine's figures come from the cycle-exact Verilator model at 80 MHz, which M1's board run matched to the cycle; every run also checks the checksum against the host's):
 
     | design | nodes/tick | host, 1 thread | M1 engine, 1 core | engine, 1 core | 4 cores | 8 cores |
     |---|---|---|---|---|---|---|
-    | ring64 | 1536 | 40,404 | 2,189 | 7,774 | 29,781 | 56,379 |
-    | mac_split | 32 | 1,438,849 | — | 281,416 | 390,433 | 390,443 |
-    | rns_mac | 30 | 1,587,302 | — | 300,415 | 447,142 | 447,157 |
-    | fir | 8 | 5,263,158 | 206,000 | 763,964 | 763,964 | 763,964 |
-    | traffic | 32 | 1,470,588 | 96,000 | 503,322 | 503,322 | 503,322 |
-    | machines | 48 | 952,381 | — | 313,839 | 313,843 | 313,843 |
-    | fifo | 22 | 1,459,854 | 21,000 | 177,114 | 177,122 | 177,122 |
-    | bits | 304 | 180,180 | 12,500 | 56,599 | 56,599 | 56,599 |
-    | histogram | 56 | 606,061 | — | 125,256 | 125,270 | 125,270 |
+    | ring64 | 1536 | 43,956 | 2,189 | 7,774 | 29,781 | 56,379 |
+    | mac_split | 32 | 1,459,854 | — | 281,513 | 699,316 | 823,995 |
+    | rns_mac | 30 | 1,626,016 | — | 300,512 | 706,171 | 832,878 |
+    | fir | 8 | 5,882,353 | 206,000 | 763,946 | 763,946 | 763,946 |
+    | traffic | 32 | 1,652,893 | 96,000 | 869,008 | 869,008 | 869,008 |
+    | machines | 48 | 1,041,667 | — | 605,769 | 841,658 | 841,658 |
+    | fifo | 22 | 1,769,912 | 21,000 | 540,895 | 551,405 | 551,405 |
+    | bits | 304 | 201,816 | 12,500 | 56,612 | 56,612 | 56,612 |
+    | histogram | 56 | 727,273 | — | 203,993 | 344,969 | 344,997 |
 
-    The host's figures vary by 10–25% between runs, as the machine is shared; the engine's are exact cycle counts. Streaming the copies between ticks gained 3–7% on most designs, 16% on fifo and 18% on ring64 with 8 cores, where the copies were a larger share of a tick. fifo and histogram are measured with memories in block RAM (fifo had 165 nodes a tick before).
+    The host's figures vary by 10–25% between runs, as the machine is shared; the engine's are exact cycle counts. Streaming the copies between ticks gained 3–7% on most designs, 16% on fifo and 18% on ring64 with 8 cores, where the copies were a larger share of a tick. fifo and histogram are measured with memories in block RAM (fifo had 165 nodes a tick before). Four background units (below) gave 1.7–3.1× on the designs that were waiting for the stimulus and the checksum: fifo 177,000 → 551,000 ticks/s, machines 314,000 → 842,000, traffic 503,000 → 869,000, mac_split on 8 cores 390,000 → 824,000, histogram 125,000 → 345,000.
   - *Memories in block RAM* (image 0.2, engine interface 0.3; spec §6.6). M3 desugared a memory of N words into N registers, a mux tree per read and N muxes per write, so its cost grew with N every tick, and a few hundred words no longer fit an engine template. Now the image carries memories: a read is one `mrd` node (word off + a of the instance's memory area) and a write one record at the end of the root tuple (enable, offset, address, value), applied after the tick's reads, in order. The Lean semantics defines this (`Sti.writeMem`), and `Strachey.Mem.writeMem_eq` proves it is the function-update semantics that M3's desugaring also met. The loaders check that every read and write stays inside its memory. On the engine an instance's memory area lives in the block RAM of the core it is placed on (its copy of the state vector, after the registers): an `mrd` reads it in three cycles, and the root stage writes it in place, so the commit between ticks still copies registers only. Images without memories are unchanged byte for byte. `fifo` went from 165 nodes a tick to 22 (the host runs it 5× faster), and the new `examples/histogram.strachey` (eight 500-bin histograms, eight nodes each) runs on every executor; in M3 form each histogram was 2505 nodes and did not fit the engine. `make m4` adds 150 random programs with memories (reads addressed by other reads, several writes to one word in a tick, asserts on what was read) on 1 and 4 cores; the Lean oracle agrees with them as well.
     - *Limit:* every core's copy of the state vector holds all registers and all memories, 4096 words on the AC701 build. Capacity that grows with the core count needs per-core memory regions, which need per-core initial values for each lane; the 8-core build already uses 98% of the block RAM.
-  - *Where the time goes.* On ring64, modular multiplies (`Mod[65521]`) cost a multiply and a divider pass each, about 25 cycles. Small designs have one or a few instances, so extra cores do not help. Their ticks are now mostly job overhead (header, argument gathering, root tuple); the copies between ticks take one cycle a word. Designs with many ports are bound by the background unit, which draws each input's stimulus (a hash and a division) and folds each output (a hash) one after another: histogram's 9 inputs and 8 outputs take about 636 cycles a tick, the same on 1, 4 or 8 cores, while its eight instances need about 90.
+  - *Where the time goes.* On ring64, modular multiplies (`Mod[65521]`) cost a multiply and a divider pass each, about 25 cycles. Small designs have one or a few instances, so extra cores do not help. Their ticks are now mostly job overhead (header, argument gathering, root tuple); the copies between ticks take one cycle a word. Designs with many ports are still bound by the background units: histogram's 17 ports take about 230 cycles a tick on four units.
   - *Not yet done:*
     - Barrett reduction for mmul (a reciprocal per type, computed by the loader, so the image is unchanged).
     - The next job's header and arguments overlapping the current job.
     - More than one sequential operation in flight.
     - Memories whose capacity grows with the core count (per-core memory regions), and in DDR3 for large ones.
-    - A background unit that keeps up with designs with many ports (several hashes in flight).
+    - The AC701 build with four background units (each adds a 64-bit multiplier and a divider; the routed 8-core build predates them).
     - Work distribution beyond the loader's static placement.
     - The routed 8-core bitstream on the board.
 
