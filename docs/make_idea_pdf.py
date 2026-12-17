@@ -200,7 +200,7 @@ def build(out):
     TW = A4[0] - 40 * mm
     s = []
     s.append(P("Strachey: interpreting hardware designs on an FPGA", h1))
-    s.append(P("A summary of the idea, for agreement before implementation  ·  draft, 16 December 2026", sub))
+    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  with progress to M2", sub))
 
     s.append(P("The language is named <b>Strachey</b>, after Christopher Strachey (1916–1975), the English "
                "computer scientist who, with Dana Scott, founded denotational semantics: the idea that a program "
@@ -463,20 +463,36 @@ def build(out):
         ["7", "Portability", "A thin platform layer per FPGA. Compiled designs run on the AC701, Altera, Gowin and others without recompilation.", "Platform layers"],
     ], [TW * 0.05, TW * 0.22, TW * 0.53, TW * 0.20]))
 
-    s.append(KeepTogether([P("What a session could look like", h2),
-        P("Illustrative only; the exact commands are still to be designed.", small),
+    s.append(KeepTogether([P("A session at the FPGA prompt", h2),
+        P("A real transcript (M2), from the prompt running on the FPGA's own RISC-V monitor; the same "
+          "script is replayed in simulation and on the board. The design is a counter mod 6: the prompt "
+          "reads its machine off the engine, finds its substitution-property lattice, splits it into "
+          "mod 2 ∥ mod 3 and checks the result by checksum.", small),
         Preformatted(
-        "strachey> :load counter.strachey\n"
-        "bcd4: 4 processes, 8 registers, 36 operators; running on 8 reduction cores\n"
-        "strachey> :run 10000\n"
-        "10000 ticks in 1.7 ms\n"
-        "strachey> (d3, d2, d1, d0)\n"
-        "(1, 0, 0, 0)\n"
-        "strachey> let x = sym \"x\" : Int[0..7]\n"
-        "strachey> (x + 1) * 2\n"
-        "2*x + 2  : Sym Int[2..16]\n"
-        "strachey> :prove counter.strachey\n"
-        "PROVED: 1 obligation holds in all 11234 reachable states", code)]))
+        "strachey> load mod6\n"
+        "mod6: system mod6, 1 process, 1 input, 1 output, 1 register\n"
+        "strachey> lattice\n"
+        "machine of mod6: 6 reachable states x 2 input combinations, evaluated on the engine\n"
+        "  minimal: 6 states (the Myhill-Nerode classes of its input/output behaviour)\n"
+        "SP partitions (Hartmanis-Stearns), besides 0 and 1: 2\n"
+        "  p0   2 blocks  {q0 q2 q4}{q1 q3 q5}\n"
+        "  p1   3 blocks  {q0 q3}{q1 q4}{q2 q5}\n"
+        "  p0 . p1 = 0: a parallel decomposition into machines of 2 and 3 states\n"
+        "strachey> decompose m6split\n"
+        "  (Strachey.Machine.parallel_decomposition, Strachey.Machine.outputs_reconstructed)\n"
+        "m6split: system mod6_hs, 3 processes, 1 input, 1 output, 2 registers\n"
+        "  checked and placed on 4 cores: [o] [c2] [c1] []\n"
+        "golden run, 1000 ticks x 2 lanes, seed 1:\n"
+        "  mod6       checksum b673b8a3f4603fc6\n"
+        "  m6split    checksum b673b8a3f4603fc6\n"
+        "  identical\n"
+        "strachey> regex ends (a|b)*abb over ab\n"
+        "regex ends = (a|b)*abb over {a,b}: 4 derivatives, 4 Myhill-Nerode classes\n"
+        "         a    b    residual language\n"
+        "    q0  q1   q0    (a|b)*abb\n"
+        "    q1  q1   q2    bb|(a|b)*abb\n"
+        "    q2  q1   q3    b|(a|b)*abb\n"
+        "  * q3  q1   q0    ((a|b)*abb)?", code)]))
 
     s.append(P("Honest limits", h2))
     s.append(B("<b>Speed.</b> An interpreter cannot match a placed-and-routed design. Graph reduction does "
@@ -519,8 +535,8 @@ def build(out):
          "non-portable final step for full speed."],
         ["What does \u201csymbolic entry\u201d include?",
          "<i>Reading:</i> states, inputs and outputs entered as names (enumerations, state tables, <font name='Mono'>case</font> "
-         "equations) with no encoding. Possibly also machines entered as regular expressions or grammars, "
-         "compiled through Myhill–Nerode. Please confirm that last part."],
+         "equations) with no encoding, and machines entered as regular expressions, compiled through "
+         "Myhill–Nerode. <b>Built (M2):</b> regular expressions become minimal machines at the FPGA prompt."],
         ["Where do minimisation, decomposition and encoding happen, given that images must stay portable?",
          "<i>Reading:</i> machine minimisation and decomposition are FPGA-independent, so they happen before the "
          "image is made. LUT size differs between FPGAs (4-input on many Gowin parts, 6-input on the AC701's "
@@ -541,6 +557,31 @@ def build(out):
                "including symbolic values, parallel reduction on the FPGA, the prompt on the FPGA, the C++ host environment, machine-checked proofs, μFP "
                "transformations and other FPGA vendors. The implementation plan is in "
                "<font name='Mono'>docs/plan.md</font>.", body))
+
+    s.append(P("Progress so far", h2))
+    s.append(P("The plan (<font name='Mono'>docs/plan.md</font>) has milestones M0–M7. Status on 16 December 2026:", body))
+    s.append(table([
+        ["Milestone", "Status"],
+        ["M0 foundations",
+         "<b>Done.</b> The core definition (FCore, its tick semantics, the portable image format "
+         "<font name='Mono'>.sti</font>), golden checksums, and the build and conformance framework."],
+        ["M1 the thin slice",
+         "<b>Done, on the AC701.</b> Lean 4 proves the parallel decomposition theorem and its "
+         "<font name='Mono'>Mod[1001]</font> → 7/11/13 instance. One <font name='Mono'>.sti</font> image gives the same "
+         "checksum, and the same first failure, on the C++ reducer (1 and 4 threads), the executable Lean "
+         "oracle, the engine RTL at 1, 2 and 4 cores, the UART path, the AC701 and a Gowin gate-level netlist. "
+         "On the board: 120,000 ticks/s at 80 MHz, exactly as simulation predicted. "
+         "<i>Finding:</i> this first engine is 4–11× slower than one host thread; the causes are known and are M4’s agenda."],
+        ["M2 symbolic entry and the FPGA prompt",
+         "<b>Under way.</b> A RISC-V monitor beside the engine runs the <font name='Mono'>strachey&gt;</font> prompt over the "
+         "USB-UART: load, step, set, peek, poke, watch and run images, with values shown in their types and "
+         "asserts reported by name. Regular expressions become minimal machines on the FPGA. The prompt reads a "
+         "design’s machine off the engine, minimises it, lists its SP-partition lattice and builds a parallel "
+         "decomposition, checked by checksum (see the session above). A 49-command transcript is checked "
+         "in simulation. <i>Next:</i> the transcript on the board, <font name='Mono'>machine</font> syntax, per-instance "
+         "Lean certificates, serial decomposition, symbolic values and Z3."],
+        ["M3–M7", "Not started: full language and C++ front end, faster engine, logic decomposition, other vendors, processor array."],
+    ], [TW * 0.24, TW * 0.76]))
 
     s.append(P("Background reading", h2))
     for ref in [
@@ -563,7 +604,7 @@ def build(out):
     def footer(canv, doc_):
         canv.saveState()
         canv.setFont("Sans", 7.5); canv.setFillColor(MUTED)
-        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, draft)")
+        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M2)")
         canv.drawRightString(A4[0] - 20 * mm, 10 * mm, f"{doc_.page}")
         canv.restoreState()
 
