@@ -14,3 +14,10 @@ import Strachey
 #print axioms Strachey.Machine.serial_of_partitions
 #print axioms Strachey.Machine.parallel_two
 #print axioms Strachey.Machine.serial_two
+#print axioms Strachey.Repr.eval_hom
+#print axioms Strachey.Repr.range_sound
+#print axioms Strachey.Repr.twos_refine
+#print axioms Strachey.Repr.twos_slt
+#print axioms Strachey.Repr.twos_eq
+#print axioms Strachey.Repr.rns_refine
+#print axioms Strachey.Repr.rns_7_11_13
