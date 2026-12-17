@@ -1,0 +1,71 @@
+-- M3: μFP combinators in the source. `circuit NAME = ...` builds a process from others with
+-- Sheeran's combinators, whose laws are proved in formal/Strachey/Mu.lean:
+--
+--   f ; g         serial: f's outputs feed g's inputs, by position
+--   f || g        parallel: f's ports, then g's
+--   map(n, f)     n copies side by side; each port p becomes p_0 .. p_{n-1}
+--   row(n, f)     n cells in a chain: f's first input is the carry in and its last output
+--                 the carry out; the other ports become vectors
+--   col(n, f)     n cells stacked: f's outputs feed the next copy's inputs
+--   loop(f, s0)   μ: f's last output feeds its last input through a register (initially s0)
+--   delay<T>(v)   one register (initially v)
+--
+-- A circuit is an ordinary process that inlines its components, so it runs on every executor
+-- unchanged. tests/m3/mufp.sh checks the laws on instances with Z3 and by checksum.
+
+-- one bit of an adder: carry in first, carry out last (the shape row and loop expect)
+proc fa(c: Bool, a: Bool, b: Bool) -> (s: Bool, co: Bool) {
+  s = a xor b xor c
+  co = (a and b) or (c and (a xor b))
+}
+
+-- an 8-bit ripple-carry adder in space: one tick per sum
+circuit add8 = row(8, fa)
+
+-- the same cell folded in time: a bit-serial adder, one bit per tick, the carry in a register
+proc fa_last(a: Bool, b: Bool, c: Bool) -> (s: Bool, co: Bool) {
+  s = a xor b xor c
+  co = (a and b) or (c and (a xor b))
+}
+circuit serial_add = loop(fa_last, false)
+
+-- a small datapath: scale, then saturate, on four lanes, with a pipeline register
+type S = Int[0..255]
+proc dbl(x: S) -> (y: Int[0..510]) {
+  y = x * 2
+}
+proc clip(y: Int[0..510]) -> (z: S) {
+  z = sat<S>(y)
+}
+circuit lane = dbl ; clip ; delay<S>(0)
+circuit lanes = map(4, lane)
+
+-- an accumulator as μ: the state is the last input and the last output
+proc acc_step(x: S, s: Mod[1000]) -> (y: Mod[1000], s2: Mod[1000]) {
+  y = s
+  s2 = s + x
+}
+circuit acc = loop(acc_step, 0)
+
+-- three increments stacked
+proc inc(v: Int[0..100]) -> (w: Int[0..100]) {
+  w = sat<Int[0..100]>(v + 1)
+}
+circuit plus3 = col(3, inc)
+
+system mufp(c: Bool, a_0: Bool, a_1: Bool, a_2: Bool, a_3: Bool, a_4: Bool, a_5: Bool, a_6: Bool, a_7: Bool,
+            b_0: Bool, b_1: Bool, b_2: Bool, b_3: Bool, b_4: Bool, b_5: Bool, b_6: Bool, b_7: Bool,
+            sa: Bool, sb: Bool, x_0: S, x_1: S, x_2: S, x_3: S, v: Int[0..100])
+    -> (sum: Bool, carry: Bool, ss: Bool, z: S, total: Mod[1000], w: Int[0..100]) {
+  inst add = add8(c, a_0, a_1, a_2, a_3, a_4, a_5, a_6, a_7, b_0, b_1, b_2, b_3, b_4, b_5, b_6, b_7)
+  inst ser = serial_add(sa, sb)
+  inst ln = lanes(x_0, x_1, x_2, x_3)
+  inst ac = acc(x_0)
+  inst p3 = plus3(v)
+  sum = add.s_7
+  carry = add.co
+  ss = ser.s
+  z = ln.y_2
+  total = ac.y
+  w = p3.w
+}

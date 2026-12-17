@@ -197,12 +197,25 @@ struct FnDecl {
     int line = 0;
 };
 
+// circuit NAME = cexpr (M3): μFP's combinators on processes (formal/Strachey/Mu.lean)
+struct CExpr {
+    enum K { Name, Seq, Par, Map, Row, Col, Loop, Delay } k = Name;
+    std::string name;                  // Name
+    std::shared_ptr<const CExpr> a, b; // Seq, Par: a b; Map, Row, Col, Loop: a
+    E n;                               // Map, Row, Col: the count; Loop, Delay: the initial value
+    T ty;                              // Delay
+    int line = 0;
+};
+using CE = std::shared_ptr<const CExpr>;
+struct CircuitDecl { std::string name; CE e; int line = 0; };
+
 struct Program {
     OMap<T> types;
     OMap<std::vector<std::string>> enums;
     OMap<E> consts;
     OMap<std::shared_ptr<FnDecl>> fns;
     OMap<std::shared_ptr<ProcDecl>> procs;
+    OMap<std::shared_ptr<CircuitDecl>> circuits;
 };
 
 // ------------------------------------------------------------ desugaring --
@@ -315,6 +328,15 @@ public:
             } else if (t().kind == TK::Id && t().text == "machine") {
                 auto d = machine(p);
                 p.procs.set(d->name, d);
+            } else if (at_id("circuit") && peek().kind == TK::Id && peek(2).text == "=") {
+                i_++;
+                auto c = std::make_shared<CircuitDecl>();
+                c->name = ident(); c->line = line;
+                eat("=");
+                c->e = cexpr();
+                if (p.procs.has(c->name) || p.circuits.has(c->name))
+                    serr(line, "circuit " + c->name + ": the name is taken");
+                p.circuits.set(c->name, c);
             } else {
                 err("expected a declaration");
             }
@@ -630,6 +652,61 @@ private:
                 if (!opt(",")) break;
             }
         eat(")");
+    }
+
+    // cexpr := cpar ; cpar := cseq ('||' cseq)* ; cseq := cterm (';' cterm)*  (';' binds
+    // tighter, as ⨾ does in Mu.lean)
+    CE cexpr() {
+        CE l = cseq();
+        while (at("|") && peek().text == "|") {
+            int line = t().line;
+            i_ += 2;
+            CExpr x; x.k = CExpr::Par; x.a = l; x.b = cseq(); x.line = line;
+            l = std::make_shared<const CExpr>(x);
+        }
+        return l;
+    }
+    CE cseq() {
+        CE l = cterm();
+        // a ';' before the next declaration ends the circuit
+        while (at(";") && (peek().kind == TK::Id || peek().text == "(") &&
+               !((peek().text == "circuit" || peek().text == "machine") && peek(2).kind == TK::Id)) {
+            int line = t().line;
+            i_++;
+            CExpr x; x.k = CExpr::Seq; x.a = l; x.b = cterm(); x.line = line;
+            l = std::make_shared<const CExpr>(x);
+        }
+        return l;
+    }
+    CE cterm() {
+        CExpr x;
+        x.line = t().line;
+        if (opt("(")) {
+            CE e = cexpr();
+            eat(")");
+            return e;
+        }
+        std::string n = ident();
+        static const std::map<std::string, CExpr::K> forms = {
+            {"map", CExpr::Map}, {"row", CExpr::Row}, {"col", CExpr::Col}, {"loop", CExpr::Loop}};
+        if (n == "delay" && at("<")) {
+            x.k = CExpr::Delay;
+            eat("<"); x.ty = type(); eat(">");
+            eat("("); x.n = expr(); eat(")");
+        } else if (forms.count(n) && at("(")) {
+            x.k = forms.at(n);
+            eat("(");
+            if (x.k == CExpr::Loop) {
+                x.a = cexpr(); eat(","); x.n = expr();
+            } else {
+                x.n = expr(); eat(","); x.a = cexpr();
+            }
+            eat(")");
+        } else {
+            x.k = CExpr::Name;
+            x.name = n;
+        }
+        return std::make_shared<const CExpr>(x);
     }
 
     T type() {
@@ -1914,6 +1991,203 @@ void check_system(const sg::Design& d) {
 
 namespace { std::string resolve_top(const Program& prog, const std::string& top_in); }
 
+// ---- μFP combinators (M3): each circuit becomes an ordinary process that inlines its
+// components (combinational composition inside a process), so nothing downstream changes.
+// The forms are Mu.lean's: `f ; g` is seq, `f || g` par, map vmap, row row/rowOuts, col col,
+// loop mu, delay delay; their laws are proved there, and tests/m3/mufp.sh checks instances.
+class CircuitExpander {
+public:
+    CircuitExpander(Program& p, Elaborator& e) : prog(p), el(e) {}
+
+    void run() {
+        for (auto& k : prog.circuits.keys) top(k);
+    }
+
+private:
+    Program& prog;
+    Elaborator& el;
+    std::set<std::string> busy;
+    std::map<std::string, int> fresh;
+
+    const ProcDecl& top(const std::string& name, int line = 0) {
+        if (auto* d = prog.procs.get(name)) return **d;
+        auto* c = prog.circuits.get(name);
+        if (!c) serr(line, "unknown process " + name);
+        if (busy.count(name)) serr((*c)->line, "circuit " + name + " is defined in terms of itself");
+        busy.insert(name);
+        auto d = build(*(*c)->e, name, name);
+        busy.erase(name);
+        return *d;
+    }
+
+    i64 count(const E& n, int line, const char* form) {
+        i64 v = el.const_value(n, line);
+        if (v < 1 || v > 4096) serr(line, std::string(form) + ": the count must be 1..4096");
+        return v;
+    }
+    static std::string ix(const std::string& p, i64 k) { return p + "_" + std::to_string(k); }
+
+    std::shared_ptr<ProcDecl> component(const CE& x, const std::string& root) {
+        if (x->k == CExpr::Name) {
+            const ProcDecl& p = top(x->name, x->line);
+            if (p.is_system) serr(x->line, x->name + " is a system: circuits combine processes");
+            return *prog.procs.get(x->name);
+        }
+        return build(*x, root + "__" + std::to_string(++fresh[root]), root);
+    }
+
+    // The process for `e`, named `name`.
+    std::shared_ptr<ProcDecl> build(const CExpr& e, const std::string& name, const std::string& root) {
+        const int line = e.line;
+        auto d = std::make_shared<ProcDecl>();
+        d->name = name;
+        d->line = line;
+        auto in = [&](const std::string& inst, const std::string& proc, std::vector<E> args) {
+            InstD i;
+            i.name = inst; i.proc = proc; i.args = std::move(args); i.line = line;
+            d->insts.push_back(std::move(i));
+        };
+        auto out = [&](const std::string& o, E v) { d->assigns.push_back({o, std::move(v), line}); };
+        switch (e.k) {
+        case CExpr::Name: {   // circuit c = f: a process with f's ports that is f
+            auto A = component(std::make_shared<const CExpr>(e), root);
+            d->inputs = A->inputs; d->outputs = A->outputs;
+            std::vector<E> args;
+            for (auto& x : A->inputs) args.push_back(var(x.name, line));
+            in("_c", A->name, args);
+            for (auto& o : A->outputs) out(o.name, field("_c", o.name, line));
+            break;
+        }
+        case CExpr::Seq: {
+            auto A = component(e.a, root), B = component(e.b, root);
+            if (A->outputs.size() != B->inputs.size())
+                serr(line, A->name + " ; " + B->name + ": " + A->name + " has " + std::to_string(A->outputs.size()) +
+                               " outputs, " + B->name + " has " + std::to_string(B->inputs.size()) + " inputs");
+            d->inputs = A->inputs; d->outputs = B->outputs;
+            std::vector<E> aa, bb;
+            for (auto& x : A->inputs) aa.push_back(var(x.name, line));
+            for (auto& o : A->outputs) bb.push_back(field("_l", o.name, line));
+            in("_l", A->name, aa);
+            in("_r", B->name, bb);
+            for (auto& o : B->outputs) out(o.name, field("_r", o.name, line));
+            break;
+        }
+        case CExpr::Par: {
+            auto A = component(e.a, root), B = component(e.b, root);
+            d->inputs = A->inputs; d->outputs = A->outputs;
+            d->inputs.insert(d->inputs.end(), B->inputs.begin(), B->inputs.end());
+            d->outputs.insert(d->outputs.end(), B->outputs.begin(), B->outputs.end());
+            std::vector<E> aa, bb;
+            for (auto& x : A->inputs) aa.push_back(var(x.name, line));
+            for (auto& x : B->inputs) bb.push_back(var(x.name, line));
+            in("_l", A->name, aa);
+            in("_r", B->name, bb);
+            for (auto& o : A->outputs) out(o.name, field("_l", o.name, line));
+            for (auto& o : B->outputs) out(o.name, field("_r", o.name, line));
+            break;
+        }
+        case CExpr::Map: {
+            i64 n = count(e.n, line, "map");
+            auto A = component(e.a, root);
+            for (auto& x : A->inputs)
+                for (i64 k = 0; k < n; ++k) d->inputs.push_back({ix(x.name, k), x.ty});
+            for (auto& o : A->outputs)
+                for (i64 k = 0; k < n; ++k) d->outputs.push_back({ix(o.name, k), o.ty});
+            for (i64 k = 0; k < n; ++k) {
+                std::vector<E> args;
+                for (auto& x : A->inputs) args.push_back(var(ix(x.name, k), line));
+                in(ix("_c", k), A->name, args);
+            }
+            for (auto& o : A->outputs)
+                for (i64 k = 0; k < n; ++k) out(ix(o.name, k), field(ix("_c", k), o.name, line));
+            break;
+        }
+        case CExpr::Row: {
+            i64 n = count(e.n, line, "row");
+            auto A = component(e.a, root);
+            if (A->inputs.empty() || A->outputs.empty())
+                serr(line, "row: " + A->name + " needs a carry: its first input and its last output");
+            const Port cin = A->inputs.front();
+            const Port cout = A->outputs.back();
+            d->inputs.push_back(cin);
+            for (std::size_t j = 1; j < A->inputs.size(); ++j)
+                for (i64 k = 0; k < n; ++k) d->inputs.push_back({ix(A->inputs[j].name, k), A->inputs[j].ty});
+            for (std::size_t j = 0; j + 1 < A->outputs.size(); ++j)
+                for (i64 k = 0; k < n; ++k) d->outputs.push_back({ix(A->outputs[j].name, k), A->outputs[j].ty});
+            d->outputs.push_back(cout);
+            for (i64 k = 0; k < n; ++k) {
+                std::vector<E> args;
+                args.push_back(k == 0 ? var(cin.name, line) : field(ix("_c", k - 1), cout.name, line));
+                for (std::size_t j = 1; j < A->inputs.size(); ++j) args.push_back(var(ix(A->inputs[j].name, k), line));
+                in(ix("_c", k), A->name, args);
+            }
+            for (std::size_t j = 0; j + 1 < A->outputs.size(); ++j)
+                for (i64 k = 0; k < n; ++k)
+                    out(ix(A->outputs[j].name, k), field(ix("_c", k), A->outputs[j].name, line));
+            out(cout.name, field(ix("_c", n - 1), cout.name, line));
+            break;
+        }
+        case CExpr::Col: {
+            i64 n = count(e.n, line, "col");
+            auto A = component(e.a, root);
+            if (A->inputs.size() != A->outputs.size())
+                serr(line, "col: " + A->name + " has " + std::to_string(A->inputs.size()) + " inputs and " +
+                               std::to_string(A->outputs.size()) + " outputs (each cell feeds the next)");
+            d->inputs = A->inputs; d->outputs = A->outputs;
+            for (i64 k = 0; k < n; ++k) {
+                std::vector<E> args;
+                for (std::size_t j = 0; j < A->inputs.size(); ++j)
+                    args.push_back(k == 0 ? var(A->inputs[j].name, line)
+                                          : field(ix("_c", k - 1), A->outputs[j].name, line));
+                in(ix("_c", k), A->name, args);
+            }
+            for (auto& o : A->outputs) out(o.name, field(ix("_c", n - 1), o.name, line));
+            break;
+        }
+        case CExpr::Loop: {
+            auto A = component(e.a, root);
+            if (A->inputs.empty() || A->outputs.empty())
+                serr(line, "loop: " + A->name + " needs a state: its last input and its last output");
+            const Port st = A->inputs.back();
+            d->inputs.assign(A->inputs.begin(), A->inputs.end() - 1);
+            d->outputs.assign(A->outputs.begin(), A->outputs.end() - 1);
+            d->regs.push_back({st.name, st.ty, e.n, line});
+            std::vector<E> args;
+            for (auto& x : A->inputs) args.push_back(var(x.name, line));
+            in("_c", A->name, args);
+            d->nexts.push_back({st.name, field("_c", A->outputs.back().name, line), line});
+            for (std::size_t j = 0; j + 1 < A->outputs.size(); ++j)
+                out(A->outputs[j].name, field("_c", A->outputs[j].name, line));
+            break;
+        }
+        case CExpr::Delay:
+            d->inputs.push_back({"x", e.ty});
+            d->outputs.push_back({"y", e.ty});
+            d->regs.push_back({"r", e.ty, e.n, line});
+            d->nexts.push_back({"r", var("x", line), line});
+            out("y", var("r", line));
+            break;
+        }
+        std::set<std::string> seen;
+        for (auto* ps : {&d->inputs, &d->outputs})
+            for (auto& p : *ps)
+                if (!seen.insert(p.name).second)
+                    serr(line, "circuit " + d->name + ": two ports named " + p.name + " (rename a component's ports)");
+        if (d->outputs.empty()) serr(line, "circuit " + d->name + " has no outputs");
+        prog.procs.set(d->name, d);
+        return d;
+    }
+};
+
+Program parse_program(const std::string& src) {
+    Program prog(Parser(src).program());
+    if (!prog.circuits.keys.empty()) {
+        Elaborator el(prog);
+        CircuitExpander(prog, el).run();
+    }
+    return prog;
+}
+
 // The residue representation asked for by a process's registers (its own and those of the
 // processes it inlines), if any: `reg acc: T` with T `as rns(m1, ..., mk)`.
 std::optional<Elaborator::Repr> rns_of(const Program& prog, Elaborator& el, const ProcDecl& pd, int depth = 0) {
@@ -1949,7 +2223,7 @@ void apply_rns(sg::Design& d, const Program& prog, Elaborator& el, const ProcDec
 }
 
 sg::Design elaborate(const std::string& src, const std::string& top_in) {
-    Program prog = Parser(src).program();
+    Program prog = parse_program(src);
     Elaborator el(prog);
     for (auto& k : prog.types.keys) el.type(*prog.types.get(k));   // every declared representation is checked
     std::string top = resolve_top(prog, top_in);
@@ -2089,7 +2363,7 @@ struct ReprReport {
 }  // namespace
 
 std::string representations(const std::string& src, const std::string& top_in) {
-    Program prog = Parser(src).program();
+    Program prog = parse_program(src);
     Elaborator el(prog);
     for (auto& k : prog.types.keys) el.type(*prog.types.get(k));
     std::string top = resolve_top(prog, top_in);

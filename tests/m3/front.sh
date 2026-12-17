@@ -26,9 +26,9 @@ n=0; beyond=
 for src in "${EXAMPLES[@]}"; do
     [ -f "$src" ] || continue
     ex=$(basename "$src" .strachey)
-    # memories, Bits[n] and representations (M3) are beyond the prototype: mem.sh, bits.sh and
-    # repr.sh check them
-    if grep -qE '^[[:space:]]*(mem|decompose)[[:space:]]|Bits\[| as (twos|binary|offset|gray|onehot|rns)' "$src"; then
+    # memories, Bits[n], representations and circuits (M3) are beyond the prototype: mem.sh,
+    # bits.sh, repr.sh and mufp.sh check them
+    if grep -qE '^[[:space:]]*(mem|decompose)[[:space:]]|^circuit |Bits\[| as (twos|binary|offset|gray|onehot|rns)' "$src"; then
         beyond="$beyond $ex"; continue; fi
     py compile "$src" -o "$T/$ex.py.sg" >/dev/null 2>&1 || { bad "$ex: the prototype rejects it"; continue; }
     if "$B" sg "$src" > "$T/$ex.cc.sg" 2>"$T/$ex.err" && cmp -s "$T/$ex.py.sg" "$T/$ex.cc.sg"; then
@@ -37,7 +37,7 @@ for src in "${EXAMPLES[@]}"; do
         bad "$ex: graphs differ ($(head -c 200 "$T/$ex.err"))"
     fi
 done
-ok "$n examples: byte-identical graphs${beyond:+ (beyond the prototype, see mem.sh, bits.sh and repr.sh:$beyond)}"
+ok "$n examples: byte-identical graphs${beyond:+ (beyond the prototype, see mem.sh, bits.sh, repr.sh and mufp.sh:$beyond)}"
 
 echo "M3: on the prototype's test corpus"
 python3 "$ROOT/tests/m3/collect.py" "$T/corpus" >/dev/null || bad "prototype unit tests failed"

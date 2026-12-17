@@ -77,6 +77,26 @@ A process's `step` has type `(S, I) → (S, O)`: it maps the current state and i
 * **F3 (registered links):** in a `system`, an instance input is a system input or a *state component* of an instance. It is never a combinational output. This is W8, and it makes processes independent within a tick.
 * **F4 (finiteness):** all types are finite, and within the engine word.
 
+### 3.0 Circuits: μFP combinators (M3)
+
+`circuit N = c` builds a process from processes with Sheeran's combinators. Their meaning is that of `Mu.lean` (`seq`, `par`, `vmap`, `row`, `col`, `mu`, `delay`), where the laws are proved.
+
+```
+c ::= P                    a process or another circuit
+    | c ; c                serial: the left's outputs feed the right's inputs, by position (binds tighter)
+    | c || c               parallel: the left's ports, then the right's
+    | map(n, c)            n copies; each port p becomes p_0 … p_{n−1}, port by port
+    | row(n, c)            n cells in a chain: c's first input is the carry in and its last output the
+                           carry out; the row has the carry in, the other inputs as vectors, the other
+                           outputs as vectors, then the carry out
+    | col(n, c)            n cells stacked (c has as many outputs as inputs)
+    | loop(c, s₀)          μ: c's last output feeds its last input through a register, initially s₀
+    | delay<T>(v)          one register of type T, initially v: (x: T) -> (y: T)
+    | (c)
+```
+
+A circuit is an ordinary process that inlines its components (combinational composition inside a process, §3.3 of the 0.1 spec), so nothing after the front end knows about circuits. Each nested combinator becomes a process `N__k`. A circuit is rejected when a serial composition's arities differ, when two of its ports would have one name, when `col`'s cell is not square, when `loop` leaves no outputs, when a count is outside 1..4096, and when circuits are defined in terms of themselves. Types are checked as for any instance: a serial link must fit the input it feeds.
+
 ### 3.1 Primitive operators
 
 These are exactly the operators of Strachey 0.1, with the same typing rules and semantics:
