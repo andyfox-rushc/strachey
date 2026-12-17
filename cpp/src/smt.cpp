@@ -115,6 +115,17 @@ void define_template(std::ostringstream& o, const Image& im, u32 tid, const Proc
                 e = "(ite (= " + y + " " + lit(i) + ") a" + std::to_string(tp.arity + off + i) + " " + e + ")";
             break;
         }
+        case Op::Tbl: {   // a table read: the constant words, selected by the index
+            const i64 off = atom::int_value(n.atoms[1]);
+            u32 size = 0;
+            for (auto& tr : im.tables)
+                if (static_cast<i64>(tr.offset) == off) size = tr.size;
+            if (!size) throw Error("smt: no table at " + std::to_string(off));
+            e = lit(im.table_words.at(static_cast<std::size_t>(off + size - 1)));
+            for (i64 i = static_cast<i64>(size) - 2; i >= 0; --i)
+                e = "(ite (= " + y + " " + lit(i) + ") " + lit(im.table_words.at(static_cast<std::size_t>(off + i))) + " " + e + ")";
+            break;
+        }
         case Op::Count: throw Error("smt: bad operator");
         }
         o << "(define-fun t" << tid << "_" << j << " " << params(NA) << " Int " << e << ")\n";

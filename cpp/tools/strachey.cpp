@@ -25,6 +25,8 @@
 #include <thread>
 
 #include "strachey/decompose.hpp"
+#include "strachey/encode.hpp"
+#include "strachey/tabulate.hpp"
 #include "strachey/device.hpp"
 #include "strachey/image.hpp"
 #include "strachey/reduce.hpp"
@@ -38,11 +40,13 @@ namespace {
 
 int usage() {
     std::fprintf(stderr,
-                 "usage: strachey compile x.strachey|x.sg [--top T] [-o x.sti]\n"
+                 "usage: strachey compile x.strachey|x.sg [--top T] [--encode] [--tabulate] [-o x.sti]\n"
                  "       strachey sg x.strachey|x.sg [--top T]      print the core graph\n"
                  "       strachey dump x.sti\n"
                  "       strachey repr x.strachey [--top T]      representations and widths\n"
                  "       strachey decompose x.sg --inst U --by D1,D2,... [-o y.sg]\n"
+                 "       strachey encode x.strachey|x.sg [--top T] [--as binary|gray|onehot] [-o y.sg] [--miter P -o m.sg]\n"
+                 "       strachey tabulate x.strachey|x.sg [--top T] [--max W] [--budget W] [-o y.sg] [--miter P -o m.sg]\n"
                  "       strachey run x.sti [--ticks N] [--lanes N] [--seed N] [--threads N|auto] [--check] [--trace N]\n"
                  "       strachey run x.sti --device PATH [--baud B] [--ticks N] [--lanes N] [--seed N]\n"
                  "       strachey prove x.sti [--bmc K] [--induction K] [--timeout S] [--emit FILE] [--z3 PATH]\n"
@@ -99,11 +103,25 @@ int main(int argc, char** argv) {
     try {
         if (cmd == "compile") {
             std::string out;
+            bool tab = false, enc = false;
             for (int i = 3; i < argc; ++i)
                 if (!std::strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
+                else if (!std::strcmp(argv[i], "--tabulate")) tab = true;
+                else if (!std::strcmp(argv[i], "--encode")) enc = true;
                 else return usage();
             if (out.empty()) out = file.substr(0, file.rfind('.')) + ".sti";
-            auto bytes = encode(compile(design(file)));
+            sg::Design dsg = design(file);
+            if (enc) {   // state assignment first: tabulation then sees the codes
+                EncodeResult r = encode(dsg);
+                std::fprintf(stderr, "%s", r.report.c_str());
+                dsg = std::move(r.design);
+            }
+            if (tab) {
+                TabulateResult r = tabulate(dsg);
+                std::fprintf(stderr, "%s", r.report.c_str());
+                dsg = std::move(r.design);
+            }
+            auto bytes = encode(compile(dsg));
             write_file(out, bytes);
             std::printf("wrote %s (%zu bytes)\n", out.c_str(), bytes.size());
         } else if (cmd == "dump") {
@@ -187,6 +205,67 @@ int main(int argc, char** argv) {
                 std::ofstream f(out);
                 f << text;
                 std::fprintf(stderr, "%s", r.certificate.c_str());
+                std::fprintf(stderr, "wrote %s\n", out.c_str());
+            }
+        } else if (cmd == "encode") {
+            EncodeOptions o;
+            std::string out, mit;
+            for (int i = 3; i < argc; ++i) {
+                std::string a = argv[i];
+                if (i + 1 >= argc) return usage();
+                if (a == "--as") o.force = argv[++i];
+                else if (a == "--miter") mit = argv[++i];
+                else if (a == "-o") out = argv[++i];
+                else return usage();
+            }
+            sg::Design d0 = design(file);
+            EncodeResult r = encode(d0, o);
+            std::string text;
+            if (!mit.empty()) {
+                auto it = r.decoders.find(mit);
+                sg::Design m = miter(d0.proc(mit), r.design.proc(mit),
+                                     it == r.decoders.end() ? std::map<std::size_t, std::vector<i64>>{} : it->second);
+                text = sg::write(m);
+            } else {
+                std::istringstream cs(r.report);
+                for (std::string line; std::getline(cs, line);) text += "# " + line + "\n";
+                text += sg::write(r.design);
+            }
+            std::fprintf(stderr, "%s", r.report.c_str());
+            if (out.empty()) std::cout << text;
+            else {
+                std::ofstream f(out);
+                f << text;
+                std::fprintf(stderr, "wrote %s\n", out.c_str());
+            }
+        } else if (cmd == "tabulate") {
+            TabulateOptions o;
+            std::string out, mit;
+            for (int i = 3; i < argc; ++i) {
+                std::string a = argv[i];
+                if (i + 1 >= argc) return usage();
+                if (a == "--max") o.max_words = std::stoull(argv[++i]);
+                else if (a == "--budget") o.budget = std::stoull(argv[++i]);
+                else if (a == "--miter") mit = argv[++i];
+                else if (a == "-o") out = argv[++i];
+                else return usage();
+            }
+            sg::Design d0 = design(file);
+            TabulateResult r = tabulate(d0, o);
+            std::string text;
+            if (!mit.empty()) {   // the process before and after, side by side, for `strachey prove`
+                sg::Design m = miter(d0.proc(mit), r.design.proc(mit));
+                text = sg::write(m);
+            } else {
+                std::istringstream cs(r.report);
+                for (std::string line; std::getline(cs, line);) text += "# " + line + "\n";
+                text += sg::write(r.design);
+            }
+            std::fprintf(stderr, "%s", r.report.c_str());
+            if (out.empty()) std::cout << text;
+            else {
+                std::ofstream f(out);
+                f << text;
                 std::fprintf(stderr, "wrote %s\n", out.c_str());
             }
         } else if (cmd == "prove") {

@@ -53,6 +53,7 @@ enum class Op : std::uint8_t {
     Neg, Abs, Not, Val, MNeg, Wrap, Sat,   // unary
     Mux,                                   // ternary
     MRd,                                   // memory read (M4): mrd(memory, address), see below
+    Tbl,                                   // table read (M5): tbl(table, index), a read-only word
     Count
 };
 
@@ -118,6 +119,7 @@ inline i64 apply(Op op, const Type& t, i64 x, i64 y, i64 z) {
     case Op::Sat: return x < lo ? lo : x > hi ? hi : x;
     case Op::Mux: return x ? y : z;
     case Op::MRd: throw Error("mrd reads the instance's memory: it has no value from its operands alone");
+    case Op::Tbl: throw Error("tbl reads a table: it has no value from its operands alone");
     case Op::Count: break;
     }
     throw Error("bad operator");

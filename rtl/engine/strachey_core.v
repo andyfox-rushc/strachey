@@ -189,6 +189,7 @@ module strachey_core #(
     reg  [SA-1:0] p5_mx;              // E2: mbase + an mrd's offset (registered in E1)
     reg           mr_m;               // the node in E2 is an mrd waiting for its word
     reg           mr_c;               // ... the read has been issued a cycle ago
+    reg           mr_t;               // ... it is a table read (tbl), from ROOT
 
     // ---- the root tuple: one atom a cycle after a 5-cycle latency
     reg [11:0]    rk_iss;
@@ -263,8 +264,8 @@ module strachey_core #(
     end
     // operators that take more than one cycle: known from the opcode alone
     wire        slow = (opc == `P_MUL) || (opc == `P_MMUL) || (opc == `P_DIV) || (opc == `P_MOD) ||
-                       (opc == `P_WRAP) || (opc == `P_MRD);
-    wire        mr_done = e_wait && mr_m && mr_c;                 // the word is in s_q
+                       (opc == `P_WRAP) || (opc == `P_MRD) || (opc == `P_TBL);
+    wire        mr_done = e_wait && mr_m && mr_c;                 // the word is in s_q (r_q)
     wire        w_in = !sd_wr[63] && d_wr < span;                   // a wrap already in range
     wire        n_fail1 = (opc == `P_NARROW) && out_of && (y != 64'd0);
 
@@ -280,7 +281,7 @@ module strachey_core #(
     // E2 finishes its node this cycle: a fast operator, a non-PRI node, a wrap in range (second
     // cycle), or the unit's result. Registers and the opcode only.
     wire        e_fin = p5_v && (!e_pri || (e_wait ? (wq_fast || alu_done || mr_done) : !slow));
-    wire [63:0] e_val = e_wait ? (wq_fast ? wq_v : mr_m ? s_q : alu_v) : v1;
+    wire [63:0] e_val = e_wait ? (wq_fast ? wq_v : mr_m ? (mr_t ? r_q : s_q) : alu_v) : v1;
     assign x_q = s_q;
     wire        ev    = (cs == C_EV);
     wire        adv   = !p5_v || e_fin;            // the pipeline moves
@@ -348,7 +349,9 @@ module strachey_core #(
                 e_wait <= 1'b1;
                 wq_fast <= (opc == `P_WRAP) && w_in; wq_v <= x;
                 if (opc == `P_MRD) begin                 // read word mbase + off + a
-                    s_ra <= p5_mx + y[SA-1:0]; mr_m <= 1'b1; mr_c <= 1'b0;
+                    s_ra <= p5_mx + y[SA-1:0]; mr_m <= 1'b1; mr_c <= 1'b0; mr_t <= 1'b0;
+                end else if (opc == `P_TBL) begin        // read ROOT word off + a (off relocated)
+                    r_ra <= x[RA-1:0] + y[RA-1:0]; mr_m <= 1'b1; mr_c <= 1'b0; mr_t <= 1'b1;
                 end else if (!((opc == `P_WRAP) && w_in)) begin
                     alu_go <= 1'b1; alu_op <= opc; ax <= x; ay <= y; az <= z; alo <= lo; ahi <= hi;
                 end

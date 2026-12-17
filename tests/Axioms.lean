@@ -66,3 +66,14 @@ import Strachey
 #print axioms Strachey.Elab.path_complete
 #print axioms Strachey.Elab.prune_sound
 #print axioms Strachey.Elab.prune_wf
+#print axioms Strachey.Tabulate.pair_lt
+#print axioms Strachey.Tabulate.pair_div
+#print axioms Strachey.Tabulate.pair_mod
+#print axioms Strachey.Tabulate.horner_lt
+#print axioms Strachey.Tabulate.horner_injective
+#print axioms Strachey.Tabulate.table_sound
+#print axioms Strachey.Tabulate.curtis_sound
+#print axioms Strachey.Tabulate.curtis_iff
+#print axioms Strachey.Machine.encode_run
+#print axioms Strachey.Machine.encode_outputs
+#print axioms Strachey.Machine.exists_dec

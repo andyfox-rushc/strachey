@@ -99,8 +99,17 @@ struct OutRec {
     u32 inst = 0, out = 0;   // instance and its output index
 };
 
+// Tables (M5, image 0.3): read-only words shared by every instance, in one pool. `tbl off a`
+// reads word off + a of the pool; off is the start of a table and a stays inside it.
+struct TableRec {
+    std::string name;
+    u32 type = 0, offset = 0, size = 0;
+};
+
 struct Image {
     std::vector<Type> types;
+    std::vector<TableRec> tables;
+    std::vector<i64> table_words;
     std::vector<Template> templates;
     std::vector<ProcRec> procs;
     std::string system;

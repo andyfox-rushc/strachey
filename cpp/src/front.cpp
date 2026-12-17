@@ -170,7 +170,10 @@ struct InstD {
 };
 
 // mem NAME: T[N] = init: a memory of N words (M3); init is one value or a list of N
-struct MemD { std::string name; T ty; E size; std::vector<E> init; bool list = false; int line = 0; };
+struct MemD {
+    std::string name; T ty; E size; std::vector<E> init; bool list = false; int line = 0;
+    bool table = false;   // table NAME: T[N] = [...] (M5): read-only words shared by all instances
+};
 // write NAME[addr] = value [when cond]
 struct WriteD { std::string name; E addr, value, cond; int line = 0; };
 
@@ -417,9 +420,10 @@ private:
             d.asserts.push_back({n, expr(), line});
         } else if (opt("assume")) {
             d.assumes.emplace_back(expr(), line);
-        } else if (at_id("mem") && peek().kind == TK::Id && peek(2).text == ":") {
-            i_++;
+        } else if ((at_id("mem") || at_id("table")) && peek().kind == TK::Id && peek(2).text == ":") {
             MemD m;
+            m.table = t().text == "table";
+            i_++;
             m.name = ident(); m.line = line;
             eat(":");
             m.ty = type();
@@ -1004,6 +1008,7 @@ Type result_type(Op op, const std::vector<Type>& ts, const Type* target) {
         need(is(ts[1], Kind::Bool), "narrow guard must be Bool");
         return *target;
     case Op::MRd:   // a memory read: the word type, given by the memory
+    case Op::Tbl:   // a table read: the table's type
         return *target;
     case Op::Count: break;
     }
@@ -1054,7 +1059,7 @@ public:
             cs.push_back(cval(a));
             allc = allc && cs.back().has_value();
         }
-        if (allc && op != Op::MRd) {   // constant folding (a memory read is not a constant)
+        if (allc && op != Op::MRd && op != Op::Tbl) {   // constant folding (a memory read is not a constant)
             i64 x = *cs[0], y = cs.size() > 1 ? *cs[1] : 0, z = cs.size() > 2 ? *cs[2] : 0;
             i64 v;
             try {
@@ -1119,8 +1124,10 @@ struct Scope {
     std::map<std::string, int> regs;
     struct MemState {
         Type elem;
-        int index = 0;            // the memory's index in the process (sg::Proc::mems)
+        int index = 0;            // the memory's index in the process (sg::Proc::mems, or ::tables)
         std::size_t size = 0;
+        bool table = false;
+        std::vector<i64> words;   // a table's contents
     };
     std::map<std::string, MemState> mems;
 
@@ -1156,6 +1163,7 @@ public:
     using Env = std::map<std::string, int>;
     std::vector<Scope*> mem_scopes;
     std::vector<sg::Mem> mems;       // the memories of the process being elaborated, in order
+    std::vector<sg::Mem> tables;     // its tables
     std::vector<sg::Write> writes;   // its writes, in statement order
 
     // ---- Bits[n] (M3): Mod[2^n] with HDL operators, desugared into exact integer arithmetic,
@@ -1297,6 +1305,10 @@ public:
         Scope::MemState& ms = memory(sc, e->name, e->line);
         Builder& b = *sc.b;
         int a = address(e->a, sc, env, e->name, ms.size, e->line);
+        if (ms.table) {   // a table read: one `tbl` node; a constant index reads the word now
+            if (auto c = b.cval(a)) return b.cnst(ms.elem, ms.words.at(std::size_t(*c)));
+            return b.op(Op::Tbl, {b.cnst(tint(ms.index, ms.index), ms.index), a}, &ms.elem, e->line);
+        }
         return b.op(Op::MRd, {b.cnst(tint(ms.index, ms.index), ms.index), a}, &ms.elem, e->line);
     }
 
@@ -1307,6 +1319,7 @@ public:
         Builder& b = *sc.b;
         const WriteD& wd = *w.write;
         Scope::MemState& ms = memory(sc, wd.name, wd.line);
+        if (ms.table) serr(wd.line, wd.name + " is a table: it cannot be written (use mem)");
         int a = address(wd.addr, sc, {}, wd.name, ms.size, wd.line);
         int v = coerce(expr(wd.value, sc, {}), ms.elem, b, wd.line, "write " + sc.prefix + wd.name);
         int en = b.cnst(tbool(), 1);
@@ -1659,24 +1672,44 @@ public:
         for (auto& m : decl.mems) {
             Type ty = type(m.ty);
             i64 n = const_value(m.size, m.line);
-            if (n < 1 || n > 4096) serr(m.line, "mem " + m.name + ": size " + std::to_string(n) + " is not in 1..4096");
+            const char* kind = m.table ? "table " : "mem ";
+            if (n < 1 || n > 4096) serr(m.line, kind + m.name + ": size " + std::to_string(n) + " is not in 1..4096");
             if (m.list && i64(m.init.size()) != n)
-                serr(m.line, "mem " + m.name + ": " + std::to_string(m.init.size()) + " initial values for " +
+                serr(m.line, kind + m.name + ": " + std::to_string(m.init.size()) + " initial values for " +
                                  std::to_string(n) + " words");
             Scope::MemState ms;
             ms.elem = ty;
             ms.size = std::size_t(n);
-            ms.index = int(mems.size());
+            ms.table = m.table;
+            ms.index = int(m.table ? tables.size() : mems.size());
             sg::Mem rec;
             rec.name = prefix + m.name;
             rec.type = ty;
+            // a table may be filled by a one-argument function: word k is f(k), elaborated and folded
+            const bool by_fn = m.table && !m.list && m.init[0]->k == EK::Var && prog.fns.has(m.init[0]->name);
             for (i64 k = 0; k < n; ++k) {
-                i64 iv = const_value(m.list ? m.init[k] : m.init[0], m.line);
+                i64 iv;
+                if (by_fn) {
+                    Expr c(EK::Call);
+                    c.name = m.init[0]->name; c.line = m.line; c.args.push_back(num(k, m.line));
+                    const int r = expr(mk(c), sc, {});
+                    auto cv = sc.b->cval(r);
+                    if (!cv) serr(m.line, "table " + m.name + ": " + c.name + "(" + std::to_string(k) + ") is not a constant");
+                    iv = *cv;
+                } else {
+                    iv = const_value(m.list ? m.init[k] : m.init[0], m.line);
+                }
                 if (!ty.contains(iv))
-                    serr(m.line, "mem " + m.name + ": initial value " + std::to_string(iv) + " not in " + pretty(ty));
+                    serr(m.line, kind + m.name + ": " + (m.table ? "value " : "initial value ") + std::to_string(iv) +
+                                     " not in " + pretty(ty));
                 rec.init.push_back(iv);
             }
-            mems.push_back(std::move(rec));
+            if (m.table) {
+                ms.words = rec.init;
+                tables.push_back(std::move(rec));
+            } else {
+                mems.push_back(std::move(rec));
+            }
             Def d; d.k = Def::Mem;
             sc.define(m.name, d, m.line);
             sc.mems[m.name] = std::move(ms);
@@ -1847,6 +1880,7 @@ sg::Proc Elaborator::proc_graph(const ProcDecl& decl) {
     work.clear();
     mem_scopes.clear();
     mems.clear();
+    tables.clear();
     writes.clear();
     Scope* top = make_scope(decl, "", b, inputs);
     std::vector<std::pair<std::string, int>> outs, asserts;
@@ -1877,6 +1911,7 @@ sg::Proc Elaborator::proc_graph(const ProcDecl& decl) {
     }
     sg::Proc p = compact(decl.name, b.nodes, nexts, outs, asserts, assumes, writes);
     p.mems = mems;
+    p.tables = tables;
     return p;
 }
 
@@ -2340,8 +2375,8 @@ struct ReprReport {
         }
         for (auto& m : pd.mems) {
             u64 n = u64(el.const_value(m.size, m.line));
-            text += row("mem", m.name, m.ty, n, &w);
-            bits += u64(w) * n;
+            text += row(m.table ? "tbl" : "mem", m.name, m.ty, n, &w);
+            if (!m.table) bits += u64(w) * n;   // a table is shared, read-only data, not state
         }
         for (auto& in : pd.insts) {
             auto* sub = prog.procs.get(in.proc);

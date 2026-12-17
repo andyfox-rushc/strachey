@@ -32,7 +32,7 @@ namespace Strachey.Sti
 /-- The primitive operators, numbered as in the image (§6.5, `PRI` atoms). -/
 inductive Op where
   | add | sub | mul | div | mod | min | max | eq | ne | lt | le | and | or | xor
-  | madd | msub | mmul | narrow | neg | abs | not | val | mneg | wrap | sat | mux | mrd
+  | madd | msub | mmul | narrow | neg | abs | not | val | mneg | wrap | sat | mux | mrd | tbl
   deriving DecidableEq, Repr, Inhabited
 
 /-- Decode the image's operator number. -/
@@ -42,7 +42,7 @@ def Op.ofNat? : Nat → Option Op
   | 10 => some .le | 11 => some .and | 12 => some .or | 13 => some .xor | 14 => some .madd
   | 15 => some .msub | 16 => some .mmul | 17 => some .narrow | 18 => some .neg | 19 => some .abs
   | 20 => some .not | 21 => some .val | 22 => some .mneg | 23 => some .wrap | 24 => some .sat
-  | 25 => some .mux | 26 => some .mrd | _ => none
+  | 25 => some .mux | 26 => some .mrd | 27 => some .tbl | _ => none
 
 /-- A type, as its carrier range (Bool `0..1`, `Mod[m]` `0..m-1`, enums `0..n-1`). -/
 structure Ty where
@@ -94,6 +94,7 @@ def apply (op : Op) (t : Ty) (x y z : Int) : Int :=
   | .sat => clamp t.lo t.hi x
   | .mux => if x ≠ 0 then y else z
   | .mrd => 0   -- a memory read: evaluated against the memory, by `nodeValue`
+  | .tbl => 0   -- a table read: evaluated against the image's tables, by `nodeValue`
 
 /-- A `narrow` obligation fails when its guard `y` holds and `x` is outside the type. -/
 def narrowFails (t : Ty) (x y : Int) : Bool := (decide (x < t.lo) || decide (t.hi < x)) && y != 0
@@ -132,8 +133,9 @@ def operand (args vals : Array Int) : Atom → Int
   | _ => 0
 
 /-- The value of one node, and whether it is a failing `narrow`. `mem` is the instance's
-memory area at the start of the tick. -/
-def nodeValue (types : Array Ty) (args vals mem : Array Int) (n : Node) : Int × Bool :=
+memory area at the start of the tick, `tbl` the image's table pool (image 0.3). -/
+def nodeValue (types : Array Ty) (args vals mem : Array Int) (n : Node) (tbl : Array Int := #[]) :
+    Int × Bool :=
   match n.head with
   | .pri op ty =>
     let t := types.getD ty default
@@ -141,19 +143,22 @@ def nodeValue (types : Array Ty) (args vals mem : Array Int) (n : Node) : Int ×
     let y := operand args vals (n.ops.getD 1 .bad)
     let z := operand args vals (n.ops.getD 2 .bad)
     if op == .mrd then (mem.getD (x + y).toNat 0, false)
+    else if op == .tbl then (tbl.getD (x + y).toNat 0, false)
     else (apply op t x y z, op == .narrow && narrowFails t x y)
   | _ => (0, false)
 
 /-- **Meaning of a template** applied to `args` (and the memory area `mem`): every local's
 value, in order, and whether any `narrow` obligation failed. -/
-def evalTemplate (types : Array Ty) (tp : Template) (args mem : Array Int) : Array Int × Bool :=
+def evalTemplate (types : Array Ty) (tp : Template) (args mem : Array Int) (tbl : Array Int := #[]) :
+    Array Int × Bool :=
   tp.locals.foldl (fun (vals, bad) n =>
-    let (v, b) := nodeValue types args vals mem n
+    let (v, b) := nodeValue types args vals mem n tbl
     (vals.push v, bad || b)) (#[], false)
 
 /-- The root tuple's values. -/
-def rootValues (types : Array Ty) (tp : Template) (args mem : Array Int) : Array Int × Bool :=
-  let (vals, bad) := evalTemplate types tp args mem
+def rootValues (types : Array Ty) (tp : Template) (args mem : Array Int) (tbl : Array Int := #[]) :
+    Array Int × Bool :=
+  let (vals, bad) := evalTemplate types tp args mem tbl
   let root := tp.locals.getD tp.root default
   (root.ops.map (operand args vals), bad)
 
@@ -218,6 +223,8 @@ structure Image where
   inputTypes : Array Nat
   insts : Array Inst
   outputs : Array Output
+  /-- the table pool (image 0.3): read-only words shared by every instance -/
+  tables : Array Int := #[]
   deriving Repr, Inhabited
 
 /-- The state of a system: each instance's registers, then its memory area. -/
@@ -251,7 +258,7 @@ def args (s : State) (x : Array Int) (u : Nat) : Array Int :=
 writes), and whether a `narrow` obligation failed. -/
 def results (s : State) (x : Array Int) (u : Nat) : Array Int × Bool :=
   let p := im.procOf u
-  rootValues im.types (im.templates.getD p.step default) (im.args s x u) (im.memOf s u)
+  rootValues im.types (im.templates.getD p.step default) (im.args s x u) (im.memOf s u) im.tables
 
 /-- Next state: every instance steps simultaneously from the current state (Theorem 4). Its
 registers take the root tuple's next values, and its memory area the tick's writes. -/

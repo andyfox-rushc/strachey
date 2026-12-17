@@ -9,11 +9,15 @@
 // Prints the checksum line in the format of `strachey run`, plus cycles and, at --mhz, the
 // projected ticks per second on hardware.
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
 
 #include "Vstrachey_engine.h"
+#ifdef ENGINE_PROBE   // the RTL build (a netlist has no internal names)
+#include "Vstrachey_engine___024root.h"
+#endif
 #include "strachey/device.hpp"
 #include "strachey/image.hpp"
 #include "verilated.h"
@@ -47,12 +51,20 @@ public:
     void idle() override { for (int i = 0; i < 256; ++i) tick(); }
     std::string name() const override { return "verilator"; }
     u64 cycles() const { return cycles_; }
+    bool profile_ = false;
+    u64 by_es_[32] = {}, by_cs_[16] = {};
 
 private:
     void tick() {
         top_->clk = 0; top_->eval();
         top_->clk = 1; top_->eval();
         ++cycles_;
+#ifdef ENGINE_PROBE
+        if (profile_) {   // cycles by controller state, and by core 0's state
+            ++by_es_[top_->rootp->strachey_engine__DOT__es & 31];
+            ++by_cs_[top_->rootp->strachey_engine__DOT__core__BRA__0__KET____DOT__u__DOT__cs & 15];
+        }
+#endif
     }
     Vstrachey_engine* top_;
     u64 cycles_ = 0;
@@ -89,7 +101,23 @@ int main(int argc, char** argv) {
         Device dev(bus);
         dev.load(im);
         if (show_placement) std::printf("%s", dev.placement().c_str());
+        bus.profile_ = std::getenv("STRACHEY_PROFILE") != nullptr;
         DeviceRun r = dev.run(o);
+        if (bus.profile_) {   // names as in strachey_engine.v and strachey_core.v
+            static const char* es[32] = {};
+            es[0] = "IDLE"; es[1] = "INIT"; es[3] = "LANE"; es[4] = "LANEW"; es[6] = "SYNC"; es[7] = "STIM4";
+            es[8] = "GO"; es[9] = "RUN"; es[12] = "OUT"; es[13] = "OUT1"; es[15] = "COPY";
+            es[16] = "NEXT"; es[17] = "FAIL"; es[19] = "FREC"; es[20] = "FSCAN"; es[22] = "DRAIN"; es[23] = "FWAIT";
+            static const char* cs[16] = {"IDLE", "NJ0", "NJ1", "NJ", "J0", "J1", "J2", "J3", "J4", "ARG", "EV", "ROOT", "FIN"};
+            const double t = double(o.ticks * o.lanes);
+            std::printf("profile, cycles a tick: controller");
+            for (int k = 0; k < 32; ++k)
+                if (bus.by_es_[k]) std::printf(" %s %.1f", es[k] ? es[k] : "?", bus.by_es_[k] / t);
+            std::printf("\nprofile, cycles a tick: core 0");
+            for (int k = 0; k < 16; ++k)
+                if (bus.by_cs_[k]) std::printf(" %s %.1f", cs[k] ? cs[k] : "?", bus.by_cs_[k] / t);
+            std::printf("\n");
+        }
         if (r.failed) {
             std::printf("FAILED at tick %llu lane %llu: %s\n", (unsigned long long)r.fail_tick,
                         (unsigned long long)r.fail_lane, r.failure.c_str());

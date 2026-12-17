@@ -39,6 +39,11 @@ step
 step
 lattice
 rm fifo
+!put build/crc.sti crc
+load crc
+run 150 2 3
+code
+rm crc
 load ring
 run 2000
 # Hartmanis-Stearns at the prompt: the machine is read off the engine, minimised, and split

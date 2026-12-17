@@ -103,6 +103,7 @@ These are exactly the operators of Strachey 0.1, with the same typing rules and 
 
 * integer: `add sub mul neg abs div mod min max`;
 * memory: `mrd` (image 0.2, §6.6);
+* table: `tbl` (image 0.3, §6.7);
 * comparison: `eq ne lt le`;
 * boolean: `and or xor not`;
 * choice: `mux`;
@@ -217,6 +218,14 @@ Here the qⱼ are quotient functions on P's state type. The tools:
 
 The decomposed design and the original have **equal checksums** (Theorem 7 plus §4.4). The test suite checks this on every executor.
 
+### 5.5 Combinational decomposition: tables (M5)
+
+§5.3 splits a machine's *state*; this splits its *step function*. A node whose value depends only on leaves ℓ₁ … ℓₖ (inputs, registers, memory words, narrowed values) is a function of them on the finite domain ⟦ℓ₁⟧ × … × ⟦ℓₖ⟧. `strachey tabulate` replaces such a cone by one table read (§6.7) at the mixed-radix index idx = ((d₁·c₂ + d₂)·c₃ + d₃)…, with dⱼ = ℓⱼ − lo(ℓⱼ) and cⱼ = |⟦ℓⱼ⟧|. Word idx of the table is the cone's value at that point, computed with `apply`. The index lies inside the table and different points have different indexes (`horner_lt`, `horner_injective`), so the table equals the cone at every point. A `narrow` is a leaf, never inside a table, so every obligation is still checked.
+
+When the domain is too large for one table, the leaves are split into a bound set A and a free set B (Ashenhurst, Curtis). The **partition matrix** of f has a row for each value of B and a column for each value of A. Its **column multiplicity** μ is the number of distinct columns, the index of the partition of ⟦A⟧ that f's columns induce. Then f(a, b) = g(h(a) + idx_B(b)): h is a table over A holding (the class of a's column)·|B|, and g a table of μ·|B| words (`curtis_sound`). f factors through k codes exactly when μ ≤ k (`curtis_iff`, Ashenhurst's condition), so the classes are the fewest codes any decomposition over that bound set can use. The tool chooses the bound set whose two tables are smallest.
+
+**State assignment.** An enum register carries its symbol's number, a binary code in declaration order. `strachey encode` may give it any injective code `enc` instead: the register holds `enc s`, a decoding table `dec` gives `s` back wherever the register is read, and an encoding table gives the next state's code. Because `dec ∘ enc = id`, the encoded machine has the original's outputs on every input sequence (`Machine.encode_outputs`). The tool picks the code whose next-state and output bits have the fewest literals as minimised sums of products (§2.1's representations, chosen by the tools).
+
 ---
 
 ## 6. The portable image `.sti` (draft)
@@ -313,6 +322,18 @@ A memory (`mem NAME: T[N] = init`, M3) has the meaning of one register of functi
 * **Registered links (F3)** still name registers only. A memory word is never another instance's input, so an instance's memory is read and written only by the instance itself.
 
 The Lean semantics (`formal/Strachey/Sti.lean`: `nodeValue`, `writeMem`, `Image.next`) is the reference. `Strachey.Mem.writeMem_eq` proves that applying the writes to the array in order is the function-update semantics, which the M3 desugaring also met (`applyWrites_eq`, `readTree_eq`).
+
+### 6.7 Tables (image 0.3)
+
+A table (`table NAME: T[N] = init`, M5) is N read-only words of type T. `init` is a list of N constants, one constant for every word, or the name of a one-argument function, in which case word k is f(k), elaborated and folded at compile time (`examples/crc.strachey` fills a CRC table from the bitwise step). A table is not state: it cannot be written, and `strachey repr` does not count it. A read `t[a]` with a constant index is folded to the word itself.
+
+* **Table pool.** An image has one pool of table words, shared by every process and instance. The compiler gives each table an offset in it, and shares one copy between tables with the same type and words.
+* **`tbl`** (operator 27, arity 2). `tbl:T off a` is word `off + a` of the pool. `off` is an `INT` atom, the start of a table, and `a` the index, whose type range must lie inside the table. T is the table's type. Like `mrd`, `tbl` is evaluated against data outside its operands, but that data never changes, so `tbl` is a function of its index.
+* **Section `TABS`**, before `PROV`: `u32` count, then for each table `str` name, `u32` type, `u32` offset, `u32` size; then the pool (`u32` count, then `i64` each). An image with tables has version 0.3 and is otherwise as in 0.2. Without tables, an image is written as 0.1 or 0.2, as before.
+* **Load-time checks.** Every table lies inside the pool, and its words lie inside its type. Every `tbl` names the start of a table, its index range lies inside it, and its result type is the table's.
+* **Engine.** The loader places the pool in the code bank's ROOT memory after the root tuples, and relocates each `tbl`'s offset as it writes the code. A core reads a table word as it reads a memory word, from a block RAM that the pipeline does not otherwise use while it evaluates nodes. So a table costs no new memory, and it takes ROOT words that root tuples would otherwise use (2048 on the AC701 build).
+
+The Lean semantics reads `tbl` from `Image.tables` (`nodeValue`).
 
 ---
 

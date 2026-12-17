@@ -1,0 +1,42 @@
+-- M5: an Ashenhurst-Curtis decomposition. The thermostat's next mode depends on an 8-bit
+-- temperature, two buttons and the mode: 256 · 2 · 2 · 5 = 5120 points, too many for one
+-- table. But the temperature matters only through its band (below 60, 60..67, 68..74, 75..199,
+-- 200 and above), so the partition matrix with the temperature as bound set has five distinct
+-- columns. `strachey tabulate` finds this: a 256-word table maps the temperature to its band
+-- (scaled), and a 100-word table gives the next mode from the band, the buttons and the mode.
+
+enum Mode { Off, Heat, Hold, Cool, Alarm }
+
+type Temp = Int[0..255]
+
+proc thermostat(temp: Temp, on: Bool, reset: Bool) -> (heater: Bool, fan: Bool, alarm: Bool) {
+  reg mode: Mode = Mode.Off
+  next mode = if reset then Mode.Off
+         else if temp >= 200 then Mode.Alarm
+         else if mode == Mode.Alarm then Mode.Alarm
+         else if not on then Mode.Off
+         else if temp < 60 then Mode.Heat
+         else if temp >= 75 then Mode.Cool
+         else if mode == Mode.Heat and temp < 68 then Mode.Heat   -- hysteresis
+         else Mode.Hold
+  heater = mode == Mode.Heat
+  fan = mode == Mode.Cool or mode == Mode.Alarm
+  alarm = mode == Mode.Alarm
+  assert never_heat_and_cool: not (heater and fan and not alarm)
+}
+
+system thermostats(t0: Temp, t1: Temp, t2: Temp, t3: Temp, on: Bool, reset: Bool)
+    -> (h0: Bool, h1: Bool, h2: Bool, h3: Bool, a0: Bool, a1: Bool, a2: Bool, a3: Bool) {
+  inst u0 = thermostat(t0, on, reset)
+  inst u1 = thermostat(t1, on, reset)
+  inst u2 = thermostat(t2, on, reset)
+  inst u3 = thermostat(t3, on, reset)
+  h0 = u0.heater
+  h1 = u1.heater
+  h2 = u2.heater
+  h3 = u3.heater
+  a0 = u0.alarm
+  a1 = u1.alarm
+  a2 = u2.alarm
+  a3 = u3.alarm
+}

@@ -18,7 +18,7 @@ strachey-mon 0.2  (PicoRV32 monitor next to the engine)
 engine: interface 0.3, 4 cores at 80 MHz
   per core: code 2048 nodes, root 2048 atoms, 256 templates/types, heap 1024, jobs 2048 words
   state 2048 words, outputs 1024 slots, 256 system inputs/outputs
-monitor: image store 0 of 40960 bytes, arena 2168 of 81920 bytes
+monitor: image store 0 of 40960 bytes, arena 2184 of 81920 bytes
 strachey> show
 system junction_sys (image traffic)
   input  car_ns       Bool  = false
@@ -65,8 +65,8 @@ strachey> set car_ns maybe
 strachey> peek nothing
 no input, output or register called 'nothing' (try: show)
 strachey> run 150 2 3
-checksum 705099e88f662fab  ticks=150 lanes=2 seed=3  cores=4  reductions=9600  cycles=27843
-  0.34 ms at 80 MHz: 861976 ticks/s
+checksum 705099e88f662fab  ticks=150 lanes=2 seed=3  cores=4  reductions=9600  cycles=23966
+  0.29 ms at 80 MHz: 1001418 ticks/s
 strachey> load counter
 counter: system bcd4, 4 processes, 1 input, 4 outputs, 8 registers
   checked and placed on 4 cores in N us: [u0] [u1] [u2] [u3]
@@ -86,7 +86,7 @@ tick 10: tick=true  -> d0=0 d1=0 d2=0 d3=0
 tick 11: tick=true  -> d0=1 d1=1 d2=0 d3=0
 strachey> step 1000
 tick 1011: tick=true  -> d0=1 d1=1 d2=0 d3=1
-1000 ticks in 67077 cycles (0.83 ms)
+1000 ticks in 58123 cycles (0.72 ms)
 strachey> peek u3.d d0
   u3.d = 1
   d0 = 1
@@ -127,8 +127,8 @@ strachey> load mac_rns
 mac_rns: system mac_top, 5 processes, 3 inputs, 2 outputs, 4 registers
   checked and placed on 4 cores in N us: [w] [u] [u__mod7 u__mod13] [u__mod11]
 strachey> run 150 2 3
-checksum 58634c8364d88268  ticks=150 lanes=2 seed=3  cores=4  reductions=9600  cycles=34534
-  0.43 ms at 80 MHz: 694967 ticks/s
+checksum 58634c8364d88268  ticks=150 lanes=2 seed=3  cores=4  reductions=9600  cycles=31242
+  0.39 ms at 80 MHz: 768196 ticks/s
 strachey> !put $T/build/rns_mac.sti rnsmac
 stored rnsmac (2552 bytes)
 strachey> ls
@@ -146,8 +146,8 @@ strachey> load rnsmac
 rnsmac: system rns_mac, 5 processes, 3 inputs, 1 output, 4 registers
   checked and placed on 4 cores in N us: [mon] [c7 ref] [c11] [c13]
 strachey> run 150 2 3
-checksum bc0821cc62a7650f  ticks=150 lanes=2 seed=3  cores=4  reductions=9000  cycles=34205
-  0.42 ms at 80 MHz: 701651 ticks/s
+checksum bc0821cc62a7650f  ticks=150 lanes=2 seed=3  cores=4  reductions=9000  cycles=31213
+  0.39 ms at 80 MHz: 768910 ticks/s
 strachey> rm rnsmac
 strachey> !put $T/build/fifo.sti fifo
 stored fifo (2176 bytes)
@@ -155,8 +155,8 @@ strachey> load fifo
 fifo: system memories, 2 processes, 8 inputs, 3 outputs, 5 registers, 24 memory words
   checked and placed on 4 cores in N us: [f] [g] [] []
 strachey> run 150 2 3
-checksum 7f2b5f7acb54531d  ticks=150 lanes=2 seed=3  cores=4  reductions=6600  cycles=43840
-  0.54 ms at 80 MHz: 547445 ticks/s
+checksum 7f2b5f7acb54531d  ticks=150 lanes=2 seed=3  cores=4  reductions=6600  cycles=40507
+  0.50 ms at 80 MHz: 592490 ticks/s
 strachey> step
 tick 150: push=false pop=true d=165 wa=1 wb=2 we=true ra=0 e=220  -> q=255 count=1 r=152
 strachey> step
@@ -164,12 +164,89 @@ tick 151: push=false pop=false d=139 wa=0 wb=3 we=false ra=2 e=126  -> q=181 cou
 strachey> lattice
 machine: the design has memories (not supported here yet)
 strachey> rm fifo
+strachey> !put $T/build/crc.sti crc
+stored crc (4712 bytes)
+strachey> load crc
+crc: system crc_tab_sys, 1 process, 1 input, 1 output, 1 register
+  checked and placed on 4 cores in N us: [u] [] [] []
+strachey> run 150 2 3
+checksum b1fffe826728426c  ticks=150 lanes=2 seed=3  cores=4  reductions=19500  cycles=110959
+  1.38 ms at 80 MHz: 216296 ticks/s
+strachey> code
+proc crc_tab: step template step_crc_tab, 66 nodes, arguments $0=c $1=d
+  @0   = val:Int[0..255] $0
+  @1   = val:Int[0..255] $1
+  @2   = mod:Int[0..1] @0 2
+  @3   = mod:Int[0..1] @1 2
+  @4   = add:Int[0..2] @2 @3
+  @5   = mod:Int[0..1] @4 2
+  @6   = div:Int[0..127] @0 2
+  @7   = mod:Int[0..1] @6 2
+  @8   = div:Int[0..127] @1 2
+  @9   = mod:Int[0..1] @8 2
+  @10  = add:Int[0..2] @7 @9
+  @11  = mod:Int[0..1] @10 2
+  @12  = mul:Int[0..2] @11 2
+  @13  = add:Int[0..3] @5 @12
+  @14  = div:Int[0..63] @0 4
+  @15  = mod:Int[0..1] @14 2
+  @16  = div:Int[0..63] @1 4
+  @17  = mod:Int[0..1] @16 2
+  @18  = add:Int[0..2] @15 @17
+  @19  = mod:Int[0..1] @18 2
+  @20  = mul:Int[0..4] @19 4
+  @21  = add:Int[0..7] @13 @20
+  @22  = div:Int[0..31] @0 8
+  @23  = mod:Int[0..1] @22 2
+  @24  = div:Int[0..31] @1 8
+  @25  = mod:Int[0..1] @24 2
+  @26  = add:Int[0..2] @23 @25
+  @27  = mod:Int[0..1] @26 2
+  @28  = mul:Int[0..8] @27 8
+  @29  = add:Int[0..15] @21 @28
+  @30  = div:Int[0..15] @0 16
+  @31  = mod:Int[0..1] @30 2
+  @32  = div:Int[0..15] @1 16
+  @33  = mod:Int[0..1] @32 2
+  @34  = add:Int[0..2] @31 @33
+  @35  = mod:Int[0..1] @34 2
+  @36  = mul:Int[0..16] @35 16
+  @37  = add:Int[0..31] @29 @36
+  @38  = div:Int[0..7] @0 32
+  @39  = mod:Int[0..1] @38 2
+  @40  = div:Int[0..7] @1 32
+  @41  = mod:Int[0..1] @40 2
+  @42  = add:Int[0..2] @39 @41
+  @43  = mod:Int[0..1] @42 2
+  @44  = mul:Int[0..32] @43 32
+  @45  = add:Int[0..63] @37 @44
+  @46  = div:Int[0..3] @0 64
+  @47  = mod:Int[0..1] @46 2
+  @48  = div:Int[0..3] @1 64
+  @49  = mod:Int[0..1] @48 2
+  @50  = add:Int[0..2] @47 @49
+  @51  = mod:Int[0..1] @50 2
+  @52  = mul:Int[0..64] @51 64
+  @53  = add:Int[0..127] @45 @52
+  @54  = div:Int[0..1] @0 128
+  @55  = mod:Int[0..1] @54 2
+  @56  = div:Int[0..1] @1 128
+  @57  = mod:Int[0..1] @56 2
+  @58  = add:Int[0..2] @55 @57
+  @59  = mod:Int[0..1] @58 2
+  @60  = mul:Int[0..128] @59 128
+  @61  = add:Int[0..255] @53 @60
+  @62  = wrap:Mod[256] @61
+  @63  = val:Int[0..255] @62
+  @64  = tbl:Mod[256] 0 @63
+  @65  = tuple/2 @64 $0   (next state, outputs, asserts, obligations)
+strachey> rm crc
 strachey> load ring
 ring: system ring, 12 processes, 1 input, 1 output, 24 registers
   checked and placed on 4 cores in N us: [c0 c4 c8] [c1 c5 c9] [c2 c6 c10] [c3 c7 c11]
 strachey> run 2000
-checksum c79d8e9e8cbb425f  ticks=2000 lanes=1 seed=1  cores=4  reductions=576000  cycles=1045359
-  13.06 ms at 80 MHz: 153057 ticks/s
+checksum c79d8e9e8cbb425f  ticks=2000 lanes=1 seed=1  cores=4  reductions=576000  cycles=1025363
+  12.81 ms at 80 MHz: 156042 ticks/s
 # Hartmanis-Stearns at the prompt: the machine is read off the engine, minimised, and split
 strachey> load mod6
 mod6: system mod6, 1 process, 1 input, 1 output, 1 register
@@ -256,8 +333,8 @@ strachey> load m6split
 m6split: system mod6_hs, 3 processes, 1 input, 1 output, 2 registers
   checked and placed on 4 cores in N us: [o] [c2] [c1] []
 strachey> run 1000 2 1
-checksum b673b8a3f4603fc6  ticks=1000 lanes=2 seed=1  cores=4  reductions=50000  cycles=180044
-  2.25 ms at 80 MHz: 888671 ticks/s
+checksum b673b8a3f4603fc6  ticks=1000 lanes=2 seed=1  cores=4  reductions=50000  cycles=120264
+  1.50 ms at 80 MHz: 1330406 ticks/s
 strachey> rm m6split
 strachey> load traffic
 traffic: system junction_sys, 1 process, 2 inputs, 2 outputs, 2 registers
@@ -278,13 +355,13 @@ regex ends = (a|b)*abb over {a,b}: 4 derivatives, 4 Myhill-Nerode classes (the m
 ends: system ends, 1 process, 1 input, 1 output, 1 register
   checked and placed on 4 cores in N us: [m] [] [] []
 strachey> lattice
-machine of ends: 4 reachable states x 2 input combinations, evaluated on the engine in 0.60 ms
+machine of ends: 4 reachable states x 2 input combinations, evaluated on the engine in 0.59 ms
   minimal: 3 states (the Myhill-Nerode classes of its input/output behaviour)
 SP partitions (Hartmanis-Stearns), besides 0 and 1: 1
   p0   2 blocks  {q0 q2}{q1}
   no two of them meet in 0: no parallel decomposition
 strachey> decompose endser
-machine of ends: 4 reachable states x 2 input combinations, evaluated on the engine in 0.60 ms
+machine of ends: 4 reachable states x 2 input combinations, evaluated on the engine in 0.59 ms
   minimal: 3 states (the Myhill-Nerode classes of its input/output behaviour)
   p  = {q0 q2}{q1}  (2 blocks, SP: the front)
   t  = {q0 q1}{q2}  (2 blocks: the place within p's block)
@@ -329,8 +406,8 @@ strachey> load endser
 endser: system ends_hs, 3 processes, 1 input, 1 output, 2 registers
   checked and placed on 4 cores in N us: [c2] [o] [c1] []
 strachey> run 1000 2 1
-checksum c0f7ff1ca34da7d4  ticks=1000 lanes=2 seed=1  cores=4  reductions=36000  cycles=180028
-  2.25 ms at 80 MHz: 888750 ticks/s
+checksum c0f7ff1ca34da7d4  ticks=1000 lanes=2 seed=1  cores=4  reductions=36000  cycles=112264
+  1.40 ms at 80 MHz: 1425212 ticks/s
 strachey> rm endser
 strachey> load mod6
 mod6: system mod6, 1 process, 1 input, 1 output, 1 register
@@ -432,8 +509,8 @@ strachey> load machs
 machs: system machines_hs, 3 processes, 3 inputs, 4 outputs, 2 registers
   checked and placed on 4 cores in N us: [o] [c1] [c2] []
 strachey> run 1000 2 1
-checksum c70847514add1610  ticks=1000 lanes=2 seed=1  cores=4  reductions=482000  cycles=414254
-  5.17 ms at 80 MHz: 386236 ticks/s
+checksum c70847514add1610  ticks=1000 lanes=2 seed=1  cores=4  reductions=482000  cycles=390360
+  4.87 ms at 80 MHz: 409878 ticks/s
 strachey> rm machs
 # symbolic values: the step as terms, simplified; checked against the engine on random values
 strachey> load mac

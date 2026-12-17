@@ -28,7 +28,7 @@ for src in "${EXAMPLES[@]}"; do
     ex=$(basename "$src" .strachey)
     # memories, Bits[n], representations and circuits (M3) are beyond the prototype: mem.sh,
     # bits.sh, repr.sh and mufp.sh check them
-    if grep -qE '^[[:space:]]*(mem|decompose)[[:space:]]|^circuit |Bits\[| as (twos|binary|offset|gray|onehot|rns)' "$src"; then
+    if grep -qE '^[[:space:]]*(mem|table|decompose)[[:space:]]|^circuit |Bits\[| as (twos|binary|offset|gray|onehot|rns)' "$src"; then
         beyond="$beyond $ex"; continue; fi
     py compile "$src" -o "$T/$ex.py.sg" >/dev/null 2>&1 || { bad "$ex: the prototype rejects it"; continue; }
     if "$B" sg "$src" > "$T/$ex.cc.sg" 2>"$T/$ex.err" && cmp -s "$T/$ex.py.sg" "$T/$ex.cc.sg"; then

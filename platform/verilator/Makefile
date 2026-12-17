@@ -30,7 +30,7 @@ $(BUILD)/engine_sim_%: engine_sim.cpp $(ENGINE) $(LIB) $(RTL)/engine/strachey_en
 	rm -f $(BUILD)/obj_$*/engine_sim    # Verilator's make does not see $(LIB): force the link
 	verilator $(VFLAGS) -GNCORES=$* --top-module strachey_engine --Mdir $(BUILD)/obj_$* \
 	  -MAKEFLAGS "CFG_CXXFLAGS_STD_NEWEST=-std=c++20 OBJCACHE=" \
-	  -CFLAGS "$(CFLAGS)" -LDFLAGS "$(LIB) -pthread" -o engine_sim $(ENGINE) $(abspath engine_sim.cpp)
+	  -CFLAGS "$(CFLAGS) -DENGINE_PROBE" -LDFLAGS "$(LIB) -pthread" -o engine_sim $(ENGINE) $(abspath engine_sim.cpp)
 	cp $(BUILD)/obj_$*/engine_sim $@
 
 $(FIRMWARE): FORCE

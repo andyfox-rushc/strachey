@@ -52,6 +52,12 @@ const char *engine_load(const EngineInfo *E, const Image *im, u32 *core_of, u32 
     }
     // ---- templates: spine nodes into CODE, the root tuple into ROOT
     FIT(im->ntempl, E->type_bits, "templates");
+    // the table pool (image 0.3) goes into ROOT after every root tuple; a tbl node's offset is
+    // relocated to it as the code is written
+    u64 tbase = 0;
+    for (u32 t = 0; t < im->ntempl; ++t) tbase += im->templ[t].locals[im->templ[t].root].natoms - 1;
+    FIT(tbase + im->ntw, E->root_bits, "root atoms and table words");
+    for (u32 k = 0; k < im->ntw; ++k) ew(A_ROOT + (u32)(tbase + k), (u64)im->tab_words[k]);
     u64 cbase = 0, rbase = 0;
     for (u32 t = 0; t < im->ntempl; ++t) {
         const Template *tp = &im->templ[t];
@@ -63,7 +69,12 @@ const char *engine_load(const EngineInfo *E, const Image *im, u32 *core_of, u32 
         for (u32 j = 0; j < tp->nlocals; ++j) {
             if (j == tp->root) { ew(A_CODE + (u32)(4 * (cbase + j)), 0); continue; }   // zero head: passed over
             const Node *nd = &tp->locals[j];
-            for (u32 w = 0; w < 4; ++w) ew(A_CODE + (u32)(4 * (cbase + j) + w), w < nd->natoms ? nd->atoms[w] : 0);
+            const int tbl = atom_tag(nd->atoms[0]) == T_PRI && pri_op(nd->atoms[0]) == OP_TBL;
+            for (u32 w = 0; w < 4; ++w) {
+                u64 a = w < nd->natoms ? nd->atoms[w] : 0;
+                if (tbl && w == 1) a = (u64)((i64)tbase + atom_int(a)) & ((1ull << 60) - 1);   // INT atom
+                ew(A_CODE + (u32)(4 * (cbase + j) + w), a);
+            }
         }
         for (u32 k = 1; k < root->natoms; ++k) ew(A_ROOT + (u32)(rbase + k - 1), root->atoms[k]);
         ew(A_TDESC + t, cbase | ((u64)tp->nlocals << 20) | (rbase << 32) | ((u64)(root->natoms - 1) << 52));

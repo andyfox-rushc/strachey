@@ -20,6 +20,7 @@ mkdir -p "$T/build"
 (cd "$ROOT/strachey-0.1" && python3 -m strachey compile examples/rns_mac.strachey -o "$T/rns_mac.sg" >/dev/null)
 "$B" compile "$T/rns_mac.sg" -o "$T/build/rns_mac.sti" >/dev/null
 "$B" compile "$ROOT/examples/fifo.strachey" -o "$T/build/fifo.sti" >/dev/null   # memories (image 0.2)
+"$B" compile "$ROOT/examples/crc.strachey" --top crc_tab -o "$T/build/crc.sti" >/dev/null   # tables (0.3)
 sed "s|!put build/|!put $T/build/|" "$HERE/prompt.cmds" > "$T/prompt.cmds"
 
 check() {   # name transcript
@@ -50,6 +51,7 @@ while read -r img t l s sum; do
     case $img in
         rnsmac) file=$T/build/rns_mac.sti ;;
         fifo) file=$T/build/fifo.sti ;;
+        crc) file=$T/build/crc.sti ;;
         m6split) file=$ROOT/firmware/build/demos/mod6.sti ;;   # made at the prompt: must behave as mod6
         machs) file=$ROOT/firmware/build/demos/machines.sti ;;  # must behave as machines
         endser) continue ;;                                     # a regex made at the prompt: no host file

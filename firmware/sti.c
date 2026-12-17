@@ -3,8 +3,8 @@
 
 static const char *const op_names[OP_COUNT] = {
     "add", "sub", "mul", "div", "mod", "min", "max", "eq", "ne", "lt", "le", "and", "or", "xor",
-    "madd", "msub", "mmul", "narrow", "neg", "abs", "not", "val", "mneg", "wrap", "sat", "mux", "mrd"};
-int op_arity(u32 op) { return op <= OP_NARROW ? 2 : op <= OP_SAT ? 1 : op == OP_MRD ? 2 : 3; }
+    "madd", "msub", "mmul", "narrow", "neg", "abs", "not", "val", "mneg", "wrap", "sat", "mux", "mrd", "tbl"};
+int op_arity(u32 op) { return op <= OP_NARROW ? 2 : op <= OP_SAT ? 1 : (op == OP_MRD || op == OP_TBL) ? 2 : 3; }
 const char *op_name(u32 op) { return op < OP_COUNT ? op_names[op] : "?"; }
 
 // ------------------------------------------------------------------ reader
@@ -152,6 +152,18 @@ static const char *verify(const Image *im) {
                 if (v < ty->lo || v > ty->hi) return "proc: memory initial value outside its type";
             }
         }
+        for (u32 j = 0; j < tp->nlocals; ++j) {   // a table read: at a table's start, inside it
+            const Node *n = &tp->locals[j];
+            if (atom_tag(n->atoms[0]) != T_PRI || pri_op(n->atoms[0]) != OP_TBL) continue;
+            i64 lo, hi;
+            const Table *t = 0;
+            if (atom_tag(n->atoms[1]) != T_INT) return "proc: the table is not a constant";
+            for (u32 k = 0; k < im->ntab; ++k) if (atom_int(n->atoms[1]) == (i64)im->tabs[k].offset) t = &im->tabs[k];
+            if (!t) return "proc: no table at the tbl offset";
+            if (!range_of(im, p, tp, n->atoms[2], &lo, &hi) || lo < 0 || lo > hi || hi >= (i64)t->size)
+                return "proc: a table read may lie outside its table";
+            if (pri_type(n->atoms[0]) != t->type) return "proc: tbl type differs from the table's";
+        }
         for (u32 j = 0; j < tp->nlocals; ++j) {
             const Node *n = &tp->locals[j];
             if (atom_tag(n->atoms[0]) != T_PRI || pri_op(n->atoms[0]) != OP_MRD) continue;
@@ -287,6 +299,24 @@ Image *sti_decode(const u8 *b, u32 n, const char **err) {
             }
         } else if (tag == TAG4('P', 'R', 'O', 'V')) {
             im->prov = strs(&r, &im->nprov);
+        } else if (tag == TAG4('T', 'A', 'B', 'S')) {   // image 0.3: the table pool
+            im->ntab = count(&r);
+            im->tabs = alloc(&r, im->ntab * sizeof(Table) + 4);
+            for (u32 i = 0; im->tabs && i < im->ntab; ++i) {
+                im->tabs[i].name = str(&r); im->tabs[i].type = rd32(&r);
+                im->tabs[i].offset = rd32(&r); im->tabs[i].size = rd32(&r);
+            }
+            im->ntw = count(&r);
+            im->tab_words = alloc(&r, im->ntw * 8 + 8);
+            for (u32 k = 0; im->tab_words && k < im->ntw; ++k) im->tab_words[k] = (i64)rd64(&r);
+            for (u32 i = 0; !r.err && i < im->ntab; ++i) {
+                const Table *t = &im->tabs[i];
+                if (t->type >= im->ntypes || t->size == 0 || (u64)t->offset + t->size > im->ntw) { r.err = "bad table"; break; }
+                for (u32 k = 0; k < t->size; ++k) {
+                    i64 v = im->tab_words[t->offset + k];
+                    if (v < im->types[t->type].lo || v > im->types[t->type].hi) { r.err = "table value outside its type"; break; }
+                }
+            }
         } else if (tag == TAG4('M', 'E', 'M', 'S')) {   // image 0.2: memories, after PROC
             if (count(&r) != im->nproc && !r.err) r.err = "MEMS does not match PROC";
             for (u32 i = 0; !r.err && i < im->nproc; ++i) {
@@ -388,13 +418,24 @@ u32 sti_encode(const Image *im, u8 *buf, u32 cap) {
         }
         send_(&w, s);
     }
+    if (im->ntab) {
+        s = sbegin(&w, TAG4('T', 'A', 'B', 'S'));
+        e32(&w, im->ntab);
+        for (u32 i = 0; i < im->ntab; ++i) {
+            const Table *t = &im->tabs[i];
+            estr(&w, t->name); e32(&w, t->type); e32(&w, t->offset); e32(&w, t->size);
+        }
+        e32(&w, im->ntw); for (u32 k = 0; k < im->ntw; ++k) e64(&w, (u64)im->tab_words[k]);
+        send_(&w, s);
+    }
     s = sbegin(&w, TAG4('P', 'R', 'O', 'V'));
     estrs(&w, im->prov, im->nprov);
     send_(&w, s);
     if (w.over) return 0;
-    const u32 hdr[3] = {0, mems ? 7u : 6u, crc32(buf + 32, w.n - 32)};
+    const u32 nsec = 6u + (mems ? 1u : 0u) + (im->ntab ? 1u : 0u);
+    const u32 hdr[3] = {0, nsec, crc32(buf + 32, w.n - 32)};
     buf[0] = 'S'; buf[1] = 'T'; buf[2] = 'I'; buf[3] = 0;
-    buf[4] = 0; buf[5] = 0; buf[6] = mems ? 2 : 1; buf[7] = 0;            // version 0.1, 0.2 with memories
+    buf[4] = 0; buf[5] = 0; buf[6] = im->ntab ? 3 : mems ? 2 : 1; buf[7] = 0;   // 0.1; 0.2 memories; 0.3 tables
     for (int f = 0; f < 3; ++f) for (int i = 0; i < 4; ++i) buf[8 + 4 * f + i] = (u8)(hdr[f] >> (8 * i));
     for (int i = 0; i < 8; ++i) buf[20 + i] = (u8)((u64)w.n >> (8 * i));
     for (int i = 0; i < 4; ++i) buf[28 + i] = 0;

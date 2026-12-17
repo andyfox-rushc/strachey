@@ -37,6 +37,8 @@
 `define P_SAT    5'd24
 `define P_MUX    5'd25
 `define P_MRD    5'd26   // memory read (image 0.2): word off + a of the instance's memory area
+`define P_TBL    5'd27   // table read (image 0.3): word off + a of the table pool, which the
+                         // loader places in ROOT after the root tuples (off relocated)
 
 // engine identity, read at control register 0
 `define ENGINE_MAGIC 64'h5354524500000003   // "STRE", engine interface 0.3 (memories)

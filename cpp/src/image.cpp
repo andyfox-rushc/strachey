@@ -59,6 +59,24 @@ Image compile(const sg::Design& d) {
             pr.in_names.push_back(n.name);
             pr.in_types.push_back(im.intern(n.type));
         }
+        std::vector<u64> tbl_off;   // a table's offset in the pool, as an INT atom (equal tables are shared)
+        for (const sg::Mem& t : p.tables) {
+            const u32 ty = im.intern(t.type);
+            u32 off = static_cast<u32>(im.table_words.size());
+            bool found = false;
+            for (auto& tr : im.tables)
+                if (tr.type == ty && tr.size == t.init.size() &&
+                    std::equal(t.init.begin(), t.init.end(), im.table_words.begin() + tr.offset)) {
+                    off = tr.offset;
+                    found = true;
+                    break;
+                }
+            if (!found) {
+                im.tables.push_back({p.name + "." + t.name, ty, off, static_cast<u32>(t.init.size())});
+                im.table_words.insert(im.table_words.end(), t.init.begin(), t.init.end());
+            }
+            tbl_off.push_back(atom::integer(off));
+        }
         std::vector<u64> mem_off;   // a memory's offset in the area, as an INT atom
         for (std::size_t k = 0; k < p.mems.size(); ++k) {
             const sg::Mem& m = p.mems[k];
@@ -77,6 +95,7 @@ Image compile(const sg::Design& d) {
                 tn.atoms.push_back(atom::pri(n.op, im.intern(n.type)));
                 for (int a : n.args) tn.atoms.push_back(at[a]);
                 if (n.op == Op::MRd) tn.atoms[1] = mem_off.at(static_cast<std::size_t>(p.nodes[n.args[0]].value));
+                if (n.op == Op::Tbl) tn.atoms[1] = tbl_off.at(static_cast<std::size_t>(p.nodes[n.args[0]].value));
                 at[i] = atom::make(Tag::Loc, tp.locals.size());
                 tp.locals.push_back(std::move(tn));
                 if (n.op == Op::Narrow) obligations.push_back(at[i]);
@@ -238,6 +257,20 @@ void verify(const Image& im) {
             const TNode& n = tp.locals[j];
             if (atom::tag(n.atoms[0]) != Tag::Pri) continue;
             lty[j] = atom::pri_type(n.atoms[0]);
+            if (atom::pri_op(n.atoms[0]) == Op::Tbl) {   // a table read: at a table's start, inside it
+                const std::string what = p.name + ": tbl @" + std::to_string(j);
+                need(atom::tag(n.atoms[1]) == Tag::Int, what + ": the table is not a constant");
+                const i64 o = atom::int_value(n.atoms[1]);
+                const TableRec* tr = nullptr;
+                for (auto& t : im.tables)
+                    if (o == static_cast<i64>(t.offset)) tr = &t;
+                need(tr != nullptr, what + ": no table at offset " + std::to_string(o));
+                const auto ix = range(n.atoms[2], lty);
+                need(ix.first >= 0 && ix.first <= ix.second && ix.second < static_cast<i64>(tr->size),
+                     what + ": the index may lie outside " + tr->name);
+                need(atom::pri_type(n.atoms[0]) == tr->type, what + ": type differs from the table's");
+                continue;
+            }
             if (atom::pri_op(n.atoms[0]) != Op::MRd) continue;
             const u32 k = memory_at(n.atoms[1], range(n.atoms[2], lty), "mrd @" + std::to_string(j));
             need(atom::pri_type(n.atoms[0]) == p.mem_types[k], p.name + ": mrd @" + std::to_string(j) + ": type differs from the memory's");
@@ -322,6 +355,9 @@ bool has_memories(const Image& im) {
         if (!p.mem_names.empty() || p.writes) return true;
     return false;
 }
+constexpr u32 kTABS = tag4("TABS");
+// 0.3 adds tables (the TABS section, tbl). Each version is written only when it is needed.
+u32 minor_version(const Image& im) { return !im.tables.empty() ? 3 : has_memories(im) ? 2 : 1; }
 
 }  // namespace
 
@@ -386,6 +422,14 @@ std::vector<u8> encode(const Image& im) {
         }
         secs.emplace_back(kMEMS, std::move(w));
     }
+    if (!im.tables.empty()) {   // the table pool: each table's name, type, offset, size; the words
+        Writer w;
+        w.u32_(static_cast<u32>(im.tables.size()));
+        for (auto& t : im.tables) { w.str(t.name); w.u32_(t.type); w.u32_(t.offset); w.u32_(t.size); }
+        w.u32_(static_cast<u32>(im.table_words.size()));
+        for (i64 v : im.table_words) w.i64_(v);
+        secs.emplace_back(kTABS, std::move(w));
+    }
     {
         Writer w;
         w.strs(im.provenance);
@@ -400,7 +444,7 @@ std::vector<u8> encode(const Image& im) {
     Writer h;
     h.b = {'S', 'T', 'I', 0};
     h.b.push_back(kMajor & 0xff); h.b.push_back(kMajor >> 8);
-    const u32 minor = has_memories(im) ? 2 : 1;
+    const u32 minor = minor_version(im);
     h.b.push_back(minor & 0xff); h.b.push_back(minor >> 8);
     h.u32_(0);                                       // flags
     h.u32_(static_cast<u32>(secs.size()));
@@ -483,6 +527,14 @@ Image decode(const std::vector<u8>& b) {
                 for (u32 k = 0; k < nw; ++k) p.mem_init.push_back(r.i64_());
                 p.writes = r.u32_();
             }
+        } else if (tag == kTABS) {
+            u32 c = r.count();
+            for (u32 i = 0; i < c; ++i) {
+                TableRec t; t.name = r.str(); t.type = r.u32_(); t.offset = r.u32_(); t.size = r.u32_();
+                im.tables.push_back(t);
+            }
+            u32 nw = r.count();
+            for (u32 k = 0; k < nw; ++k) im.table_words.push_back(r.i64_());
         }   // unknown sections are skipped (forward compatibility)
         p = start + n;
         while (p % 8) ++p;
@@ -495,9 +547,14 @@ Image decode(const std::vector<u8>& b) {
 
 std::string dump(const Image& im) {
     std::ostringstream o;
-    o << "sti " << kMajor << "." << (has_memories(im) ? 2 : 1) << "  system " << im.system << "\n";
+    o << "sti " << kMajor << "." << minor_version(im) << "  system " << im.system << "\n";
     o << "types\n";
     for (u32 i = 0; i < im.types.size(); ++i) o << "  t" << i << " " << im.types[i].token() << "\n";
+    for (auto& t : im.tables) {
+        o << "table " << t.name << " t" << t.type << " [" << t.size << "] at " << t.offset;
+        for (u32 i = 0; i < t.size; ++i) o << " " << im.table_words[t.offset + i];
+        o << "\n";
+    }
     for (u32 t = 0; t < im.templates.size(); ++t) {
         auto& tp = im.templates[t];
         o << "template " << t << " " << tp.name << " arity " << tp.arity << " root @" << tp.root << "\n";

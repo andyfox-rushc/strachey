@@ -51,6 +51,7 @@ std::vector<bool> state_dependent(const Proc& p) {
 Proc project(const Proc& p, i64 m, i64 d, const std::vector<bool>& dep, const std::string& name) {
     Proc q;
     q.name = name;
+    q.tables = p.tables;   // a state-independent table read is copied as is
     const Type tm = mod_type(m), td = mod_type(d);
     std::vector<int> copy(p.nodes.size(), -1);   // node as-is (state-independent nodes only)
     std::vector<int> proj(p.nodes.size(), -1);   // node's image under q (Mod[m]-typed nodes)
@@ -220,6 +221,7 @@ DecomposeResult decompose(const sg::Design& din, const std::string& inst, const 
         Proc np;
         np.name = cproc + "__via_" + inst;
         np.mems = cp.mems;
+        np.tables = cp.tables;
         std::vector<int> map(cp.nodes.size(), -1);
         std::map<int, std::vector<int>> residues;
         for (int in : cp.inputs) {

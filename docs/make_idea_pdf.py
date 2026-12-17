@@ -212,7 +212,7 @@ def build(out):
     TW = A4[0] - 40 * mm
     s = []
     s.append(P("Strachey: interpreting hardware designs on an FPGA", h1))
-    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  progress to M4, as of 17 December 2026", sub))
+    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  progress to M5, as of 17 December 2026", sub))
 
     s.append(P("The language is named <b>Strachey</b>, after Christopher Strachey (1916–1975), the English "
                "computer scientist who, with Dana Scott, founded denotational semantics: the idea that a program "
@@ -240,7 +240,9 @@ def build(out):
                "and the prompt on the FPGA, where machines are entered symbolically and decomposed with Lean "
                "certificates. One compiled image gives the same checksum on the host, the Lean oracle, the engine "
                "and the board. M4, the engine\u2019s speed, is in progress: 8 cores now beat one host thread on "
-               "the largest design, but the \u2265\u2009100\u00d7 ambition is still far off. Details are at the end.", callout))
+               "the largest design, but the \u2265\u2009100\u00d7 ambition is still far off. M5 has begun: small tables "
+               "are an engine primitive, logic is decomposed into tables (Ashenhurst\u2013Curtis) and state codes "
+               "are chosen by minimisation, each result proved equal to its original. Details are at the end.", callout))
 
     s.append(P("Why", h2))
     s.append(table([
@@ -368,7 +370,8 @@ def build(out):
         P("Illustrative syntax. The machine runs on the interpreter as written, with its states as names. "
           "Nothing needs to be encoded just to run it. The syntax built in M2 "
           "(<font name='Mono'>examples/machines.strachey</font>) enters a machine as states and transitions, "
-          "as a state table or with <font name='Mono'>case</font>; <font name='Mono'>encode</font> comes with M5.", small)]))
+          "as a state table or with <font name='Mono'>case</font>. Since M5, <font name='Mono'>strachey encode</font> "
+          "chooses the code by two-level minimisation (traffic\u2019s phase: 161 literals in binary, 117 chosen).", small)]))
     s.append(table([
         ["Source", "Key idea", "Role in Strachey"],
         ["Dana Scott, <i>Data Types as Lattices</i> (1976); Scott and Strachey's denotational semantics",
@@ -462,7 +465,7 @@ def build(out):
           "<font name='Mono'>Crt.lean</font>, <font name='Mono'>rns_refine</font> in "
           "<font name='Mono'>Repr.lean</font>): the accumulator becomes three carry-free processes and a "
           "map back, and the outputs are unchanged. The prompt does the same for a state machine "
-          "(Hartmanis\u2013Stearns), as the session below shows; logic functions (Ashenhurst) follow in M5.", small)]))
+          "(Hartmanis\u2013Stearns), as the session below shows; since M5, logic functions are split into tables (Ashenhurst\u2013Curtis).", small)]))
     s.append(P("So the decomposition theorem is the formal route from a design to parallel hardware:", body))
     s.append(B("Partitions are chosen by the designer, or found by the tools by searching the lattice."))
     s.append(B("Their validity (the substitution property and the meet) is decidable for finite types, so it is "
@@ -640,7 +643,16 @@ def build(out):
          "host thread. On small designs the engine is still 1.2\u20138\u00d7 slower, because the cost of starting each "
          "job dominates. "
          "<i>Finding:</i> the \u2265\u2009100\u00d7 ambition is far off; the next steps are known and measured."],
-        ["M5\u2013M7", "Not started: logic decomposition, other vendors, HDL front end, processor array."],
+        ["M5 logic decomposition and encoding",
+         "<b>In progress.</b> Small read-only tables are an engine primitive (one <font name='Mono'>tbl</font> node, "
+         "kept with the code), on every executor. <font name='Mono'>strachey tabulate</font> turns cones of logic over "
+         "small domains into tables and splits large ones by an Ashenhurst\u2013Curtis decomposition: a thermostat\u2019s "
+         "5120-point next-state function becomes tables of 256 and 100 words, since its temperature matters only through "
+         "five bands. <font name='Mono'>strachey encode</font> chooses each state register\u2019s code by two-level "
+         "minimisation and symbolic face constraints. Lean proves the table index, the split (with Ashenhurst\u2019s "
+         "condition) and any encoding exact; Z3 proves every transformed M2 controller equal to its original, and the "
+         "checksums agree on every executor. <i>Still to do:</i> choosing table and LUT sizes at load time."],
+        ["M6\u2013M7", "Not started: other vendors, HDL front end, processor array."],
     ], [TW * 0.24, TW * 0.76]))
 
     s.append(KeepTogether([P("M4 benchmark: ticks per second", h3),
@@ -684,7 +696,7 @@ def build(out):
     def footer(canv, doc_):
         canv.saveState()
         canv.setFont("Sans", 7.5); canv.setFillColor(MUTED)
-        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M4, 17 December 2026)")
+        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M5, 17 December 2026)")
         canv.drawRightString(A4[0] - 20 * mm, 10 * mm, f"{doc_.page}")
         canv.restoreState()
 

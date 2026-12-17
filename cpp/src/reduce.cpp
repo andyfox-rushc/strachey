@@ -98,8 +98,9 @@ private:
                 x[k - 1] = atom::int_value(atom::tag(a) == Tag::Ptr ? heap_[atom::payload(a)] : a);
             }
             const Type& t = im_.types[atom::pri_type(head)];
-            i64 v = op == Op::MRd ? mem_->at(static_cast<std::size_t>(x[0] + x[1]))
-                                  : apply(op, t, x[0], x[1], x[2]);   // may throw NarrowFailure
+            i64 v = op == Op::MRd   ? mem_->at(static_cast<std::size_t>(x[0] + x[1]))
+                    : op == Op::Tbl ? im_.table_words.at(static_cast<std::size_t>(x[0] + x[1]))
+                                    : apply(op, t, x[0], x[1], x[2]);   // may throw NarrowFailure
             if (check && !t.contains(v)) {
                 std::ostringstream m;
                 m << "INTERNAL: " << op_name(op) << " produced " << v << " outside " << t.token();

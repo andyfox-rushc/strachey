@@ -198,6 +198,14 @@ def image : P Image := do
         let nwrite ← u32
         procs := procs.modify i fun p => { p with mem, nwrite }
       im := { im with procs }
+    else if tag == tag4 "TABS" then   -- image 0.3: the table pool
+      let ntab ← u32
+      for _ in [0:ntab] do
+        let _name ← str
+        let _ty ← u32
+        let _off ← u32
+        let _size ← u32
+      im := { im with tables := ← many i64 }
     p := (start + n + 7) / 8 * 8
   return im
 

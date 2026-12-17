@@ -185,7 +185,7 @@ module strachey_engine #(
 
     // ------------------------------------------------------------ controller
     localparam [4:0] E_IDLE = 0, E_INIT = 1, E_LANE = 3, E_LANEW = 4,
-                     E_SYNC = 6, E_STIM4 = 7, E_GO = 8, E_RUN = 9, E_COMMIT = 10,
+                     E_SYNC = 6, E_STIM4 = 7, E_GO = 8, E_RUN = 9,
                      E_OUT = 12, E_OUT1 = 13, E_COPY = 15, E_NEXT = 16, E_FAIL = 17,
                      E_FREC = 19, E_FSCAN = 20, E_DRAIN = 22, E_FWAIT = 23;
     reg [4:0]  es;
@@ -195,6 +195,13 @@ module strachey_engine #(
     // (index i) gives its data in cycle c+2 (c+4 for outputs, two reads in a row)
     reg [3:0]    sq_v;                   // bit k: a word was issued k+1 cycles ago
     reg [63:0]   sq_a1, sq_a2, sq_a3, sq_a4;
+    // after a tick, one pass copies the outputs out (index i, sq_*) and, at the same time,
+    // writes the state (index j, sc_*): the next tick's stimulus into the inputs, and each
+    // register's next value from its owner
+    reg [63:0]   j;
+    reg [1:0]    sc_v;
+    reg [63:0]   sc_a1, sc_a2;
+    reg          cp_in;                  // this pass copies the next tick's inputs
     reg [CB-1:0] own_p1, own_p2;
     // The core with the first failure (lowest instance id; the lowest core on a tie) is found
     // by a scan over the cores, one a cycle, once they are all done: their failure outputs are
@@ -228,7 +235,7 @@ module strachey_engine #(
         if (running) cycles <= cycles + 1'b1;
         if (rst) begin
             es <= E_IDLE; running <= 1'b0; done_flag <= 1'b0; failed <= 1'b0; hold <= 1'b0; stop_req <= 1'b0;
-            fold_pend <= 1'b0; sq_v <= 4'd0; nmem <= 64'd0;
+            fold_pend <= 1'b0; sq_v <= 4'd0; sc_v <= 2'd0; nmem <= 64'd0;
             tick <= 64'd0; lane <= 64'd0; checksum <= 64'd0;
         end else case (es)
         E_IDLE:
@@ -299,33 +306,38 @@ module strachey_engine #(
         end
         // ---- copy the outputs into outv_m (the unit folds them during the next tick); the unit
         // must be idle, as it reads outv_m
-        E_OUT: if (b_idle) es <= E_OUT1;
+        E_OUT: if (b_idle) begin   // the units have folded the last outputs and drawn the next stimulus
+            cp_in <= !hold && (tick + 1'b1 < ticks) && !stop_req;
+            j <= (!hold && (tick + 1'b1 < ticks) && !stop_req) ? 64'd0 : nin;
+            es <= E_OUT1;
+        end
         E_OUT1: begin
             if (i < nout) begin m_xa <= i[XA-1:0]; i <= i + 1'b1; end
             sq_v <= {sq_v[2:0], i < nout}; sq_a1 <= i; sq_a2 <= sq_a1; sq_a3 <= sq_a2; sq_a4 <= sq_a3;
             if (sq_v[1]) o_ra <= outt_q[16 +: OA];                  // the output's slot and owner
             own_p1 <= outt_q[CB-1:0]; own_p2 <= own_p1;
             if (sq_v[3]) begin ov_we <= 1'b1; ov_wa <= sq_a4[XA-1:0]; ov_d <= c_o[64*own_p2 +: 64]; end
-            if (i >= nout && sq_v == 4'd0) begin
-                fold_pend <= 1'b1; fold_t <= tick; i <= nin; es <= E_COMMIT;
+            // the state: inputs from the units' stimulus, registers from their owners
+            if (j < nstate) begin
+                if (j < nin) sb_ra <= j[XA-1:0];
+                else begin m_sa <= j[SA-1:0]; n_ra <= j[SA-1:0]; end
+                j <= j + 1'b1;
             end
-        end
-        // ---- commit: broadcast each register's next value from its owner
-        E_COMMIT: begin
-            if (i < nstate) begin m_sa <= i[SA-1:0]; n_ra <= i[SA-1:0]; i <= i + 1'b1; end
-            sq_v <= {sq_v[2:0], i < nstate}; sq_a1 <= i; sq_a2 <= sq_a1;
-            if (sq_v[1]) begin
-                c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, sq_a2[SA-1:0]}; c_wmask <= {NCORES{1'b1}};
-                c_wdata <= c_n[64*own_q +: 64];
+            sc_v <= {sc_v[0], j < nstate}; sc_a1 <= j; sc_a2 <= sc_a1;
+            if (sc_v[1]) begin
+                c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, sc_a2[SA-1:0]}; c_wmask <= {NCORES{1'b1}};
+                c_wdata <= (sc_a2 < nin) ? sb_q : c_n[64*own_q +: 64];
             end
-            if (i >= nstate && sq_v[1:0] == 2'b00) begin sq_v <= 4'd0; es <= E_NEXT; end
+            if (i >= nout && sq_v == 4'd0 && j >= nstate && sc_v == 2'd0) begin
+                fold_pend <= 1'b1; fold_t <= tick; es <= E_NEXT;
+            end
         end
         // ---- next tick; at the end of a lane or the run, fold the last outputs first
         E_NEXT:
             if (tick + 1'b1 >= ticks || stop_req) begin
                 b_go <= 1'b1; b_lane <= 1'b0; b_fold <= 1'b1; b_ft <= fold_t; b_pref <= 1'b0; fold_pend <= 1'b0;
                 es <= E_DRAIN;
-            end else begin tick <= tick + 1'b1; es <= E_SYNC; end
+            end else begin tick <= tick + 1'b1; es <= cp_in ? E_GO : E_SYNC; end
         E_DRAIN: if (b_idle) begin
             if (lane + 1'b1 >= lanes || stop_req) begin   // done: TICK counts the ticks of the last lane
                 tick <= tick + 1'b1; running <= 1'b0; done_flag <= 1'b1; es <= E_IDLE;

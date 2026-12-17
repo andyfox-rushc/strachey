@@ -206,6 +206,13 @@ void Device::load(const Image& im) {
     }
     // ---- templates: spine nodes into CODE, root tuple into ROOT
     fits(im.templates.size(), E.type_bits, "templates");
+    // the table pool (image 0.3) goes into ROOT after every root tuple; a tbl node's offset is
+    // relocated to it as the code is written
+    u64 tbase = 0;
+    for (auto& tp : im.templates) tbase += tp.locals[tp.root].atoms.size() - 1;
+    fits(tbase + im.table_words.size(), E.root_bits, "root atoms and table words");
+    for (std::size_t k = 0; k < im.table_words.size(); ++k)
+        t_.write(reg::kRoot + static_cast<u32>(tbase + k), static_cast<u64>(im.table_words[k]));
     u64 cbase = 0, rbase = 0;
     for (u32 t = 0; t < im.templates.size(); ++t) {
         const Template& tp = im.templates[t];
@@ -218,7 +225,9 @@ void Device::load(const Image& im) {
             // the root tuple goes to ROOT; its code slot gets a zero head, which an in-order
             // core passes over (it is not a PRI node)
             if (j == tp.root) { t_.write(reg::kCode + static_cast<u32>(4 * (cbase + j)), 0); continue; }
-            const auto& a = tp.locals[j].atoms;
+            auto a = tp.locals[j].atoms;
+            if (atom::tag(a[0]) == Tag::Pri && atom::pri_op(a[0]) == Op::Tbl)
+                a[1] = atom::integer(static_cast<i64>(tbase) + atom::int_value(a[1]));
             for (u32 w = 0; w < 4; ++w) t_.write(reg::kCode + static_cast<u32>(4 * (cbase + j) + w), w < a.size() ? a[w] : 0);
         }
         for (std::size_t k = 1; k < root.size(); ++k) t_.write(reg::kRoot + static_cast<u32>(rbase + k - 1), root[k]);

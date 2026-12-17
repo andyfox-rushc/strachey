@@ -41,8 +41,11 @@ struct Write {
     int en = 0, addr = 0, val = 0;   // node ids: Bool enable, Int address, value
 };
 
+// A table (M5): read-only words shared by every instance, `init` its contents. A read is a
+// `tbl` node whose first operand is a Const holding the table's index here.
 struct Proc {
     std::string name;
+    std::vector<Mem> tables;
     std::vector<Mem> mems;
     std::vector<Write> writes;
     std::vector<Node> nodes;

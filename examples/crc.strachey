@@ -1,0 +1,43 @@
+-- M5: small tables as an engine primitive. A CRC-8 (polynomial x^8 + x^2 + x + 1) over a byte
+-- stream, two ways: `crc_bits` shifts the byte in a bit at a time, eight steps of shift and
+-- conditional xor; `crc_tab` looks the step up in a 256-word table filled by the same
+-- function, so the per-byte work is one xor and one `tbl` read. The tables are read-only and
+-- in the image once, shared by every instance; the engine keeps them with the code.
+
+type Byte = Bits[8]
+
+fn bit(c: Byte) -> Byte = (c << 1) xor (if c[7] then 7 else 0)
+fn step(c: Byte) -> Byte = bit(bit(bit(bit(bit(bit(bit(bit(c))))))))
+fn step_at(k: Int[0..255]) -> Byte = step(wrap<Byte>(k))
+
+proc crc_bits(d: Byte) -> (crc: Byte) {
+  reg c: Byte = 0
+  next c = step(c xor d)
+  crc = c
+}
+
+proc crc_tab(d: Byte) -> (crc: Byte) {
+  table t: Byte[256] = step_at
+  reg c: Byte = 0
+  next c = t[val(c xor d)]
+  crc = c
+}
+
+-- both agree on every stream: the assert holds at every tick
+proc crc_pair(d: Byte) -> (crc: Byte) {
+  inst a = crc_bits(d)
+  inst b = crc_tab(d)
+  assert same: a.crc == b.crc
+  crc = b.crc
+}
+
+system crc(d0: Byte, d1: Byte, d2: Byte, d3: Byte) -> (c0: Byte, c1: Byte, c2: Byte, c3: Byte) {
+  inst u0 = crc_pair(d0)
+  inst u1 = crc_tab(d1)
+  inst u2 = crc_tab(d2)
+  inst u3 = crc_bits(d3)
+  c0 = u0.crc
+  c1 = u1.crc
+  c2 = u2.crc
+  c3 = u3.crc
+}

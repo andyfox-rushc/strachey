@@ -116,6 +116,15 @@ Design parse(const std::string& text) {
                 ctx(l.size() == 4 + n && n >= 1);
                 for (std::size_t k = 0; k < n; ++k) m.init.push_back(std::stoll(l[4 + k]));
                 p.mems.push_back(std::move(m));
+            } else if (l[0] == "table") {   // table NAME TYPE SIZE values...
+                ctx(l.size() >= 4);
+                Mem m;
+                m.name = l[1];
+                m.type = Type::parse(l[2]);
+                const std::size_t n = static_cast<std::size_t>(std::stoll(l[3]));
+                ctx(l.size() == 4 + n && n >= 1);
+                for (std::size_t k = 0; k < n; ++k) m.init.push_back(std::stoll(l[4 + k]));
+                p.tables.push_back(std::move(m));
             } else if (l[0] == "write") {   // write NAME %en %addr %val
                 ctx(l.size() == 5);
                 Write w;
@@ -184,6 +193,11 @@ std::string write(const Design& d) {
     o << "strachey 1\n";
     for (auto& p : d.procs) {
         o << "proc " << p.name << "\n";
+        for (auto& m : p.tables) {
+            o << "  table " << m.name << " " << m.type.token() << " " << m.init.size();
+            for (i64 v : m.init) o << " " << v;
+            o << "\n";
+        }
         for (auto& m : p.mems) {
             o << "  mem " << m.name << " " << m.type.token() << " " << m.init.size();
             for (i64 v : m.init) o << " " << v;
@@ -249,6 +263,7 @@ Proc prune(const Proc& p) {
             for (int a : p.nodes[i].args) live[a] = true;
     Proc q;
     q.name = p.name;
+    q.tables = p.tables;
     q.mems = p.mems;
     std::vector<int> map(p.nodes.size(), -1);
     for (std::size_t i = 0; i < p.nodes.size(); ++i) {
@@ -300,6 +315,21 @@ void validate(const Design& d) {
         };
         for (auto& m : p.mems)
             for (i64 v : m.init) need(m.type.contains(v), p.name + ": mem " + m.name + ": initial value outside its type");
+        for (auto& t : p.tables)
+            for (i64 v : t.init) need(t.type.contains(v), p.name + ": table " + t.name + ": value outside its type");
+        for (int i = 0; i < n; ++i) {
+            auto& nd = p.nodes[i];
+            if (nd.kind != NodeKind::Op || nd.op != Op::Tbl) continue;
+            const std::string w = p.name + " %" + std::to_string(i);
+            need(p.nodes[nd.args[0]].kind == NodeKind::Const, w + ": tbl needs a constant table");
+            const i64 t = p.nodes[nd.args[0]].value;
+            need(t >= 0 && t < static_cast<i64>(p.tables.size()), w + ": tbl names no table");
+            const Type& at = p.nodes[nd.args[1]].type;
+            // any carrier range will do (an enum or Bool leaf indexes a table directly)
+            need(at.lo >= 0 && at.hi < static_cast<i64>(p.tables[t].init.size()),
+                 w + ": index " + at.token() + " may lie outside " + p.tables[t].name);
+            need(nd.type == p.tables[t].type, w + ": tbl type differs from the table's");
+        }
         for (int i = 0; i < n; ++i) {
             auto& nd = p.nodes[i];
             if (nd.kind != NodeKind::Op || nd.op != Op::MRd) continue;
