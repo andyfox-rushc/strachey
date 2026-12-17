@@ -131,6 +131,7 @@ DecomposeResult decompose(const sg::Design& din, const std::string& inst, const 
 
     // ---- preconditions
     if (p.regs.empty()) refuse(inst + " has no state");
+    if (!p.mems.empty()) refuse(inst + " has memories: decomposing them is not supported yet");
     const Type& t0 = p.nodes[p.regs[0]].type;
     if (t0.kind != Kind::Mod) refuse(inst + ": state is " + t0.token() + ", not Mod[m]");
     const i64 m = t0.modulus();
@@ -218,6 +219,7 @@ DecomposeResult decompose(const sg::Design& din, const std::string& inst, const 
         if (hit.empty()) continue;
         Proc np;
         np.name = cproc + "__via_" + inst;
+        np.mems = cp.mems;
         std::vector<int> map(cp.nodes.size(), -1);
         std::map<int, std::vector<int>> residues;
         for (int in : cp.inputs) {
@@ -246,6 +248,10 @@ DecomposeResult decompose(const sg::Design& din, const std::string& inst, const 
         for (auto& [nm, e] : cp.outs) np.outs.emplace_back(nm, map[e]);
         for (auto& [nm, e] : cp.asserts) np.asserts.emplace_back(nm, map[e]);
         for (int e : cp.assumes) np.assumes.push_back(map[e]);
+        for (auto w : cp.writes) {
+            w.en = map[w.en]; w.addr = map[w.addr]; w.val = map[w.val];
+            np.writes.push_back(w);
+        }
         rewritten_proc[cinst] = np.name;
         new_procs.push_back(std::move(np));
     }

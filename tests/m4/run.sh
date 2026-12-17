@@ -11,7 +11,7 @@ ok()  { printf '  ok    %s\n' "$1"; }
 bad() { printf '  FAIL  %s\n' "$1"; fails=$((fails + 1)); }
 echo "M4: the engine"
 if out=$("$SIM/div_test" --count 200000 --seed 1); then ok "$out"; else bad "$out"; fi
-if out=$(python3 "$ROOT/tests/m4/engine_fuzz.py" "$SIM" --count "${STRACHEY_FUZZ:-300}" --seed 5 --cores 1 4); then
+if out=$(python3 "$ROOT/tests/m4/engine_fuzz.py" "$SIM" --count "${STRACHEY_FUZZ:-300}" --mem-count "${STRACHEY_MEMFUZZ:-150}" --seed 5 --cores 1 4); then
     ok "$out"; else bad "$out"; fi
 
 # First failure across cores: the engine must report the lowest failing instance, with its

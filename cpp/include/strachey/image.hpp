@@ -51,9 +51,15 @@ struct Template {
 };
 
 // A process: its step template maps (registers..., inputs...) to the root tuple
-//   (next_0..next_{R-1}, out_0..out_{O-1}, assert_0..assert_{A-1}, obligation_0..).
+//   (next_0..next_{R-1}, out_0..out_{O-1}, assert_0..assert_{A-1}, obligation_0..,
+//    write_0..write_{W-1}).
 // Obligations are the narrow nodes: listing them in the root makes every executor evaluate
 // them, whatever its reduction order (spec §4.3).
+//
+// Memories (spec §6.6, image 0.2): each instance has a memory area, the process's memories one
+// after another (memory k at offset mem_offset(k)). `mrd off a` reads word off + a of the area
+// as it was at the start of the tick. A write is four root atoms (enable, offset, address,
+// value); after the tick's reads, each enabled write sets word offset + address, in order.
 struct ProcRec {
     std::string name;
     u32 step = 0;   // template id
@@ -61,6 +67,20 @@ struct ProcRec {
     std::vector<u32> reg_types, in_types, out_types;
     std::vector<i64> init;
     u32 obligations = 0;
+    std::vector<std::string> mem_names;
+    std::vector<u32> mem_types, mem_sizes;
+    std::vector<i64> mem_init;   // the whole area's initial words
+    u32 writes = 0;
+
+    u32 mem_offset(std::size_t k) const {
+        u32 o = 0;
+        for (std::size_t j = 0; j < k; ++j) o += mem_sizes[j];
+        return o;
+    }
+    u32 mem_words() const { return static_cast<u32>(mem_init.size()); }
+    u32 root_size() const {
+        return static_cast<u32>(reg_names.size() + out_names.size() + assert_names.size()) + obligations + 4 * writes;
+    }
 };
 
 struct SourceRec {

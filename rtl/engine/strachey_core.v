@@ -35,6 +35,14 @@
 // A narrow failure is found in E2, before the asserts, which are checked on the root tuple
 // afterwards, in the order of the Lean semantics. Only the first failure of a tick is kept,
 // and jobs run in increasing instance order.
+//
+// Memories (image 0.2, spec §6.6). An instance's memory area lives in this core's copy of the
+// state vector, from the job's mbase; only the core the instance is placed on reads or writes
+// it (no registered link reads a memory word), so the other cores' copies need not follow.
+// An mrd is a slow node: E2 issues the read of state word mbase + off + a and finishes two
+// cycles later with the word. The writes are the last 4·nwr atoms of the root tuple (enable,
+// offset, address, value); the root stage applies them in order, after every read of the job,
+// so the later of two writes to one word wins and the reads saw the old contents.
 `include "strachey_engine_defs.vh"
 module strachey_core #(
     parameter CA = 12,     // code nodes:            2^CA
@@ -59,6 +67,9 @@ module strachey_core #(
     output reg  [CA-1:0] c_ra,  input wire [63:0] c0_q, c1_q, c2_q, c3_q,
     output reg  [RA-1:0] r_ra,  input wire [63:0] r_q,
     output reg  [TA-1:0] t_ra,  input wire [63:0] td_q, tlo_q, thi_q,
+    // a host read of the state copy (memory words), while the core is idle: data next cycle
+    input  wire [SA-1:0] x_ra,
+    output wire [63:0]   x_q,
     // control
     input  wire          go,       // start one tick
     output reg           done,     // level: the tick's jobs are finished
@@ -89,12 +100,15 @@ module strachey_core #(
     reg [63:0] ar2 [0:(1<<AA)-1];
     reg [63:0] ar3 [0:(1<<AA)-1];
 
-    always @(posedge clk)
-        if (we) case (wsel)
-            3'd6: job[waddr[JA-1:0]] <= wdata;
-            3'd7: st[waddr[SA-1:0]] <= wdata;
-            default: ;
-        endcase
+    // the state copy has one write port: the controller's broadcasts between ticks, or this
+    // core's memory writes during a tick (never both: the controller writes only while the
+    // cores are idle)
+    reg           mw_we;  reg [SA-1:0] mw_a;  reg [63:0] mw_d;
+    always @(posedge clk) begin
+        if (we && wsel == 3'd6) job[waddr[JA-1:0]] <= wdata;
+        if (mw_we) st[mw_a] <= mw_d;
+        else if (we && wsel == 3'd7) st[waddr[SA-1:0]] <= wdata;
+    end
 
     // synchronous read ports; rd_en freezes them while the pipeline stalls
     reg  [JA-1:0] j_ra;  reg [63:0] j_q;
@@ -113,7 +127,7 @@ module strachey_core #(
             a_q1 <= ar1[a_ra1]; a_q2 <= ar2[a_ra2]; a_q3 <= ar3[a_ra3];
         end
         j_q <= job[j_ra];
-        s_q <= st[s_ra];
+        s_q <= st[(cs == C_IDLE) ? x_ra : s_ra];
         n_rdata <= nmem[n_raddr];
         o_rdata <= omem[o_raddr];
         if (h_we) begin hp1[h_wa] <= h_wd; hp2[h_wa] <= h_wd; hp3[h_wa] <= h_wd; end
@@ -134,6 +148,10 @@ module strachey_core #(
     reg [JA-1:0]  jp, njobs, jdone;
     reg [15:0]    nreg, nin, nout, nasrt, inst;
     reg [SA-1:0]  sbase;
+    reg [SA-1:0]  mbase;              // the instance's memory area in the state copy
+    reg [11:0]    wbeg;               // root atom where the writes begin (nroot - 4·nwr)
+    reg [1:0]     wpos;               // atom within a write: enable, offset, address, value
+    reg           w_en;  reg [SA-1:0] w_ad;
     reg [OA-1:0]  obase;
     reg [CA-1:0]  cbase;
     reg [RA-1:0]  rbase;
@@ -168,6 +186,9 @@ module strachey_core #(
     reg           fw_v;  reg [HA-1:0] fw_i;  reg [63:0] fw_d;   // the last result (sticky)
     reg           nf_p;  reg [HA-1:0] nf_i;  reg [63:0] nf_x;   // a narrow failure, recorded
                                                                 // the next cycle (timing)
+    reg  [SA-1:0] p5_mx;              // E2: mbase + an mrd's offset (registered in E1)
+    reg           mr_m;               // the node in E2 is an mrd waiting for its word
+    reg           mr_c;               // ... the read has been issued a cycle ago
 
     // ---- the root tuple: one atom a cycle after a 5-cycle latency
     reg [11:0]    rk_iss;
@@ -242,7 +263,8 @@ module strachey_core #(
     end
     // operators that take more than one cycle: known from the opcode alone
     wire        slow = (opc == `P_MUL) || (opc == `P_MMUL) || (opc == `P_DIV) || (opc == `P_MOD) ||
-                       (opc == `P_WRAP);
+                       (opc == `P_WRAP) || (opc == `P_MRD);
+    wire        mr_done = e_wait && mr_m && mr_c;                 // the word is in s_q
     wire        w_in = !sd_wr[63] && d_wr < span;                   // a wrap already in range
     wire        n_fail1 = (opc == `P_NARROW) && out_of && (y != 64'd0);
 
@@ -257,8 +279,9 @@ module strachey_core #(
 
     // E2 finishes its node this cycle: a fast operator, a non-PRI node, a wrap in range (second
     // cycle), or the unit's result. Registers and the opcode only.
-    wire        e_fin = p5_v && (!e_pri || (e_wait ? (wq_fast || alu_done) : !slow));
-    wire [63:0] e_val = e_wait ? (wq_fast ? wq_v : alu_v) : v1;
+    wire        e_fin = p5_v && (!e_pri || (e_wait ? (wq_fast || alu_done || mr_done) : !slow));
+    wire [63:0] e_val = e_wait ? (wq_fast ? wq_v : mr_m ? s_q : alu_v) : v1;
+    assign x_q = s_q;
     wire        ev    = (cs == C_EV);
     wire        adv   = !p5_v || e_fin;            // the pipeline moves
     assign rd_en = !ev || adv;
@@ -267,10 +290,11 @@ module strachey_core #(
     assign h_wd  = e_val;
 
     always @(posedge clk) begin
-        a_we <= 1'b0; n_we <= 1'b0; o_we <= 1'b0; alu_go <= 1'b0; nf_p <= 1'b0;
+        a_we <= 1'b0; n_we <= 1'b0; o_we <= 1'b0; alu_go <= 1'b0; nf_p <= 1'b0; mw_we <= 1'b0;
         if (rst) begin
             cs <= C_IDLE; done <= 1'b1; failed <= 1'b0; reductions <= 64'd0;
             p1_v <= 1'b0; p2_v <= 1'b0; p3_v <= 1'b0; p4_v <= 1'b0; p5_v <= 1'b0; e_wait <= 1'b0; fw_v <= 1'b0;
+            mr_m <= 1'b0;
         end else case (cs)
         C_IDLE: if (go) begin
             done <= 1'b0; failed <= 1'b0;
@@ -295,8 +319,9 @@ module strachey_core #(
             arity <= nreg[AA:0] + nin[AA:0];
             cs <= C_J4;
         end
-        C_J4: begin                              // word 2 and the template descriptor
-            inst <= j_q[15:0];
+        C_J4: begin                              // word 2 [inst | mbase | nwr] and the template descriptor
+            inst <= j_q[15:0]; mbase <= j_q[16 +: SA];
+            wbeg <= td_q[63:52] - {j_q[40 +: 10], 2'b00}; wpos <= 2'd0;
             cbase <= td_q[CA-1:0]; nloc <= td_q[20+HA:20]; rbase <= td_q[32+RA-1:32]; nroot <= td_q[63:52];
             ag_iss <= {(AA+1){1'b0}}; ag_got <= {(AA+1){1'b0}}; ag_jv <= 2'b00; ag_sv <= 2'b00;
             cs <= C_ARG;
@@ -311,6 +336,7 @@ module strachey_core #(
             if (ag_got == arity) begin
                 fi <= {(HA+1){1'b0}}; ndone <= {(HA+1){1'b0}};
                 p1_v <= 1'b0; p2_v <= 1'b0; p3_v <= 1'b0; p4_v <= 1'b0; p5_v <= 1'b0; e_wait <= 1'b0; fw_v <= 1'b0;
+                mr_m <= 1'b0;
                 cs <= C_EV;
             end
         end
@@ -321,17 +347,20 @@ module strachey_core #(
             if (p5_v && e_pri && !e_wait && slow) begin
                 e_wait <= 1'b1;
                 wq_fast <= (opc == `P_WRAP) && w_in; wq_v <= x;
-                if (!((opc == `P_WRAP) && w_in)) begin
+                if (opc == `P_MRD) begin                 // read word mbase + off + a
+                    s_ra <= p5_mx + y[SA-1:0]; mr_m <= 1'b1; mr_c <= 1'b0;
+                end else if (!((opc == `P_WRAP) && w_in)) begin
                     alu_go <= 1'b1; alu_op <= opc; ax <= x; ay <= y; az <= z; alo <= lo; ahi <= hi;
                 end
             end
+            if (e_wait && mr_m) mr_c <= 1'b1;
             if (e_fin) begin
-                e_wait <= 1'b0;
+                e_wait <= 1'b0; mr_m <= 1'b0;
                 ndone <= ndone + 1'b1;
                 if (e_pri) begin
                     fw_v <= 1'b1; fw_i <= p5_i; fw_d <= e_val;
                     reductions <= reductions + 1'b1;
-                    if (e_wait ? (!wq_fast && alu_nfail) : n_fail1) begin
+                    if (e_wait ? (!wq_fast && !mr_m && alu_nfail) : n_fail1) begin
                         nf_p <= 1'b1; nf_i <= p5_i; nf_x <= e_wait ? ax : x;
                     end
                 end
@@ -359,6 +388,7 @@ module strachey_core #(
                 p5_z <= opnd(t3, p4_o3, a_q3, h_q3);
                 p5_k1 <= k1; p5_k2 <= k2; p5_k3 <= k3;
                 p5_lo <= tlo_q; p5_hi <= thi_q; p5_m <= thi_q + 64'd1; p5_span <= thi_q - tlo_q + 64'd1;
+                p5_mx <= mbase + p4_o1[SA-1:0];      // an mrd's offset is an INT atom
             end
             if (ndone + (e_fin ? 1'b1 : 1'b0) == nloc) begin
                 rk_iss <= 12'd0; rq1_v <= 1'b0; rq2_v <= 1'b0; rq3_v <= 1'b0; rq4_v <= 1'b0;
@@ -382,6 +412,15 @@ module strachey_core #(
                 else if (rq4_k < nreg + nout) begin o_we <= 1'b1; o_wa <= obase + (rq4_k[OA-1:0] - nreg[OA-1:0]); end
                 else if (rq4_k < nreg + nout + nasrt) begin
                     if (val == 64'd0) record_fail(1'b0, rq4_k - nreg - nout, 64'd0);
+                end
+                if (rq4_k >= wbeg) begin                 // a write: enable, offset, address, value
+                    case (wpos)
+                    2'd0: w_en <= (val != 64'd0);
+                    2'd1: w_ad <= mbase + val[SA-1:0];
+                    2'd2: w_ad <= w_ad + val[SA-1:0];
+                    2'd3: if (w_en) begin mw_we <= 1'b1; mw_a <= w_ad; mw_d <= val; end
+                    endcase
+                    wpos <= wpos + 1'b1;
                 end
             end
             if (rk_iss == nroot && !rq1_v && !rq2_v && !rq3_v && !rq4_v) begin

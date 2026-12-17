@@ -8,7 +8,7 @@ enum { K_BOOL = 0, K_INT = 1, K_MOD = 2, K_ENUM = 3 };
 enum { T_INT = 0, T_ARG = 1, T_LOC = 2, T_FUN = 3, T_PRI = 4, T_CON = 5, T_PTR = 6 };
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_MIN, OP_MAX, OP_EQ, OP_NE, OP_LT, OP_LE, OP_AND,
        OP_OR, OP_XOR, OP_MADD, OP_MSUB, OP_MMUL, OP_NARROW, OP_NEG, OP_ABS, OP_NOT, OP_VAL, OP_MNEG,
-       OP_WRAP, OP_SAT, OP_MUX, OP_COUNT };
+       OP_WRAP, OP_SAT, OP_MUX, OP_MRD, OP_COUNT };
 
 typedef struct { u32 kind; i64 lo, hi; const char *ename; u32 ntags; const char **tags; } Type;
 typedef struct { u32 natoms; const u64 *atoms; } Node;
@@ -19,6 +19,10 @@ typedef struct {
     u32 nin; const char **in_names; u32 *in_types;
     u32 nout; const char **out_names; u32 *out_types;
     u32 nasrt; const char **asrt_names; u32 obligations;
+    // memories (image 0.2): the memory area, memory k at offset mem_off[k]; the writes are the
+    // last 4·writes atoms of the root tuple (enable, offset, address, value)
+    u32 nmem; const char **mem_names; u32 *mem_types, *mem_sizes, *mem_off;
+    u32 mem_words; i64 *mem_init; u32 writes;
 } Proc;
 typedef struct { u32 kind, a, b; } Source;   // kind 0: system input a; 1: register b of instance a
 typedef struct { const char *name; u32 proc; u32 nin; Source *inputs; } Inst;

@@ -3,8 +3,8 @@
 
 static const char *const op_names[OP_COUNT] = {
     "add", "sub", "mul", "div", "mod", "min", "max", "eq", "ne", "lt", "le", "and", "or", "xor",
-    "madd", "msub", "mmul", "narrow", "neg", "abs", "not", "val", "mneg", "wrap", "sat", "mux"};
-int op_arity(u32 op) { return op <= OP_NARROW ? 2 : op <= OP_SAT ? 1 : 3; }
+    "madd", "msub", "mmul", "narrow", "neg", "abs", "not", "val", "mneg", "wrap", "sat", "mux", "mrd"};
+int op_arity(u32 op) { return op <= OP_NARROW ? 2 : op <= OP_SAT ? 1 : op == OP_MRD ? 2 : 3; }
 const char *op_name(u32 op) { return op < OP_COUNT ? op_names[op] : "?"; }
 
 // ------------------------------------------------------------------ reader
@@ -67,6 +67,40 @@ static u32 *u32s(Rd *r, u32 *n) {
 
 // ------------------------------------------------------------------ verify (image.cpp verify)
 
+// an operand's value range (verify: memory addresses and written values)
+static int range_of(const Image *im, const Proc *p, const Template *tp, u64 a, i64 *lo, i64 *hi) {
+    u32 t;
+    switch (atom_tag(a)) {
+    case T_INT: *lo = *hi = atom_int(a); return 1;
+    case T_ARG: {
+        u64 i = atom_payload(a);
+        if (i < p->nreg) t = p->reg_types[i];
+        else if (i < p->nreg + p->nin) t = p->in_types[i - p->nreg];
+        else return 0;
+        break;
+    }
+    case T_LOC: {
+        u64 j = atom_payload(a);
+        if (j >= tp->nlocals || atom_tag(tp->locals[j].atoms[0]) != T_PRI) return 0;
+        t = pri_type(tp->locals[j].atoms[0]);
+        break;
+    }
+    default: return 0;
+    }
+    if (t >= im->ntypes) return 0;
+    *lo = im->types[t].lo; *hi = im->types[t].hi;
+    return 1;
+}
+
+// the memory an mrd or a write names (its offset), if the address stays inside it; else -1
+static int memory_at(const Image *im, const Proc *p, const Template *tp, u64 off, u64 addr) {
+    i64 lo, hi;
+    if (atom_tag(off) != T_INT || !range_of(im, p, tp, addr, &lo, &hi)) return -1;
+    for (u32 k = 0; k < p->nmem; ++k)
+        if (atom_int(off) == (i64)p->mem_off[k]) return lo >= 0 && lo <= hi && hi < (i64)p->mem_sizes[k] ? (int)k : -1;
+    return -1;
+}
+
 static const char *verify(const Image *im) {
     const i64 wmin = -(1ll << 59), wmax = (1ll << 59) - 1;
     for (u32 t = 0; t < im->ntypes; ++t) {
@@ -106,8 +140,36 @@ static const char *verify(const Image *im) {
         if (p->step >= im->ntempl) return "proc: bad template";
         const Template *tp = &im->templ[p->step];
         if (tp->arity != p->nreg + p->nin) return "proc: arity mismatch";
-        if (atom_payload(tp->locals[tp->root].atoms[0]) != p->nreg + p->nout + p->nasrt + p->obligations)
+        if (atom_payload(tp->locals[tp->root].atoms[0]) != p->nreg + p->nout + p->nasrt + p->obligations + 4 * p->writes)
             return "proc: root tuple size mismatch";
+        // memories: every read and write stays inside the memory it names (the engine does not
+        // check addresses: this keeps an instance inside its own memory area)
+        for (u32 k = 0; k < p->nmem; ++k) {
+            if (p->mem_types[k] >= im->ntypes || p->mem_sizes[k] == 0) return "proc: bad memory";
+            const Type *ty = &im->types[p->mem_types[k]];
+            for (u32 w = 0; w < p->mem_sizes[k]; ++w) {
+                i64 v = p->mem_init[p->mem_off[k] + w];
+                if (v < ty->lo || v > ty->hi) return "proc: memory initial value outside its type";
+            }
+        }
+        for (u32 j = 0; j < tp->nlocals; ++j) {
+            const Node *n = &tp->locals[j];
+            if (atom_tag(n->atoms[0]) != T_PRI || pri_op(n->atoms[0]) != OP_MRD) continue;
+            int k = memory_at(im, p, tp, n->atoms[1], n->atoms[2]);
+            if (k < 0) return "proc: a memory read may lie outside its memory";
+            if (pri_type(n->atoms[0]) != p->mem_types[k]) return "proc: mrd type differs from the memory's";
+        }
+        const Node *rt = &tp->locals[tp->root];
+        for (u32 w = 0; w < p->writes; ++w) {
+            const u64 *a = &rt->atoms[rt->natoms - 4 * (p->writes - w)];
+            int k = memory_at(im, p, tp, a[1], a[2]);
+            if (k < 0) return "proc: a memory write may lie outside its memory";
+            i64 lo, hi;
+            if (!range_of(im, p, tp, a[0], &lo, &hi) || lo < 0 || hi > 1) return "proc: a write's enable is not Bool";
+            const Type *ty = &im->types[p->mem_types[k]];
+            if (!range_of(im, p, tp, a[3], &lo, &hi) || lo > hi || lo < ty->lo || hi > ty->hi)
+                return "proc: a written value may not fit its memory";
+        }
         for (u32 r = 0; r < p->nreg; ++r) {
             if (p->reg_types[r] >= im->ntypes) return "proc: bad register type";
             const Type *ty = &im->types[p->reg_types[r]];
@@ -225,6 +287,22 @@ Image *sti_decode(const u8 *b, u32 n, const char **err) {
             }
         } else if (tag == TAG4('P', 'R', 'O', 'V')) {
             im->prov = strs(&r, &im->nprov);
+        } else if (tag == TAG4('M', 'E', 'M', 'S')) {   // image 0.2: memories, after PROC
+            if (count(&r) != im->nproc && !r.err) r.err = "MEMS does not match PROC";
+            for (u32 i = 0; !r.err && i < im->nproc; ++i) {
+                Proc *pr = &im->procs[i];
+                u32 nt, ns;
+                pr->mem_names = strs(&r, &pr->nmem); pr->mem_types = u32s(&r, &nt); pr->mem_sizes = u32s(&r, &ns);
+                if (!r.err && (nt != pr->nmem || ns != pr->nmem)) r.err = "proc: memory table sizes differ";
+                pr->mem_words = count(&r);
+                pr->mem_init = alloc(&r, pr->mem_words * 8);
+                for (u32 k = 0; pr->mem_init && k < pr->mem_words; ++k) pr->mem_init[k] = (i64)rd64(&r);
+                pr->writes = rd32(&r);
+                pr->mem_off = alloc(&r, pr->nmem * 4);
+                u32 o = 0;
+                for (u32 k = 0; pr->mem_off && k < pr->nmem; ++k) { pr->mem_off[k] = o; o += pr->mem_sizes[k]; }
+                if (!r.err && o != pr->mem_words) r.err = "proc: memory initial values";
+            }
         }   // unknown sections are skipped (forward compatibility)
         if (r.err) { *err = r.err; return NULL; }
         p = sh.p + sz;
@@ -297,13 +375,26 @@ u32 sti_encode(const Image *im, u8 *buf, u32 cap) {
     e32(&w, im->nout);
     for (u32 i = 0; i < im->nout; ++i) { estr(&w, im->outputs[i].name); e32(&w, im->outputs[i].inst); e32(&w, im->outputs[i].out); }
     send_(&w, s);
+    int mems = 0;
+    for (u32 i = 0; i < im->nproc; ++i) mems |= im->procs[i].nmem || im->procs[i].writes;
+    if (mems) {
+        s = sbegin(&w, TAG4('M', 'E', 'M', 'S'));
+        e32(&w, im->nproc);
+        for (u32 i = 0; i < im->nproc; ++i) {
+            const Proc *p = &im->procs[i];
+            estrs(&w, p->mem_names, p->nmem); eu32s(&w, p->mem_types, p->nmem); eu32s(&w, p->mem_sizes, p->nmem);
+            e32(&w, p->mem_words); for (u32 k = 0; k < p->mem_words; ++k) e64(&w, (u64)p->mem_init[k]);
+            e32(&w, p->writes);
+        }
+        send_(&w, s);
+    }
     s = sbegin(&w, TAG4('P', 'R', 'O', 'V'));
     estrs(&w, im->prov, im->nprov);
     send_(&w, s);
     if (w.over) return 0;
-    const u32 hdr[3] = {0, 6, crc32(buf + 32, w.n - 32)};
+    const u32 hdr[3] = {0, mems ? 7u : 6u, crc32(buf + 32, w.n - 32)};
     buf[0] = 'S'; buf[1] = 'T'; buf[2] = 'I'; buf[3] = 0;
-    buf[4] = 0; buf[5] = 0; buf[6] = 1; buf[7] = 0;                       // version 0.1
+    buf[4] = 0; buf[5] = 0; buf[6] = mems ? 2 : 1; buf[7] = 0;            // version 0.1, 0.2 with memories
     for (int f = 0; f < 3; ++f) for (int i = 0; i < 4; ++i) buf[8 + 4 * f + i] = (u8)(hdr[f] >> (8 * i));
     for (int i = 0; i < 8; ++i) buf[20 + i] = (u8)((u64)w.n >> (8 * i));
     for (int i = 0; i < 4; ++i) buf[28 + i] = 0;

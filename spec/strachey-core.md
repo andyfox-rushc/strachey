@@ -65,6 +65,7 @@ A process's `step` has type `(S, I) → (S, O)`: it maps the current state and i
 These are exactly the operators of Strachey 0.1, with the same typing rules and semantics:
 
 * integer: `add sub mul neg abs div mod min max`;
+* memory: `mrd` (image 0.2, §6.6);
 * comparison: `eq ne lt le`;
 * boolean: `and or xor not`;
 * choice: `mux`;
@@ -262,6 +263,19 @@ A canonical **text dump** (`strachey dump x.sti`) exists for diffing and review.
   * `SYMB` is not needed, because names travel in `PROC` and `SYST`;
   * a decomposition's certificate travels in the SG header comment and in `PROV`, not in `DCMP`.
 * **Heap bound.** The bound is not stored, because it is computable at load from `SCMB`. One instantiation of a template needs Σ (node size) words. A core needs this for the largest template it is given, since a core reduces its instances one at a time.
+
+### 6.6 Memories (image 0.2)
+
+A memory (`mem NAME: T[N] = init`, M3) has the meaning of one register of function type: reads see the memory as it was at the start of the tick, and a tick's writes apply in statement order, so of two writes to one word the later wins (`formal/Strachey/Mem.lean`). In M3 the front end desugared each memory into N registers, a mux tree per read and N muxes per write. Image 0.2 carries memories directly, so that an engine can keep them in block RAM:
+
+* **Memory area.** Each process has a list of memories (name, word type, size, initial words). An instance's *memory area* is the process's memories one after another; memory k starts at offset Σ_{j<k} size_j. The area is part of the instance's state, after its registers, but it is not among the template's arguments.
+* **`mrd`** (operator 26, arity 2). `mrd:T off a` is word `off + a` of the instance's memory area at the start of the tick. `off` is an `INT` atom, the offset of a memory, and `a` the address. T is the memory's word type. `mrd` is the one operator that is not a function of its operands; every executor evaluates it against the area.
+* **Writes.** The root tuple ends with 4·W atoms, four per write in statement order: (enable, offset, address, value). After the tick's root tuple is evaluated, each write whose enable is non-zero sets word `offset + address` of the area to the value. The registers' next values, outputs, asserts and obligations keep their places, so `next_i`, `out_k` and the failure indices are unchanged.
+* **Section `MEMS`**, after `PROC`, one record per process: `strs` names, `u32s` word types, `u32s` sizes, the area's initial words (`u32` count, then `i64` each), and `u32` W. An image with memories has version 0.2; an image without them is written as 0.1, byte for byte as before, and has no `MEMS`.
+* **Load-time checks.** Every `mrd` and write must name the start of a memory, and the address operand's type range must lie inside it. A write's enable must be Bool, and its value's type range inside the memory's word type. The engines do not check addresses at run time, so these checks are what keep an instance inside its own memory area.
+* **Registered links (F3)** still name registers only. A memory word is never another instance's input, so an instance's memory is read and written only by the instance itself.
+
+The Lean semantics (`formal/Strachey/Sti.lean`: `nodeValue`, `writeMem`, `Image.next`) is the reference. `Strachey.Mem.writeMem_eq` proves that applying the writes to the array in order is the function-update semantics, which the M3 desugaring also met (`applyWrites_eq`, `readTree_eq`).
 
 ---
 

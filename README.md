@@ -18,7 +18,7 @@ The language is named after Christopher Strachey (1916–1975).
 | `rtl/` | the **parallel graph-reduction engine** (`rtl/engine/`, register map in `engine_map.md`), the UART and host link (`rtl/link/`), the monitor SoC (`rtl/soc/`, a vendored PicoRV32) and the vendor-independent unit `strachey_engine_system.v` |
 | `firmware/` | `strachey-mon`, the **FPGA-resident prompt** (`strachey>`): loads, steps, pokes and runs `.sti` images on the engine; builds minimal machines from regular expressions; reads a design's machine off the engine, finds its Hartmanis–Stearns lattice and parallel or serial decomposition, and prints a Lean certificate for it; shows a design's step as symbolic terms |
 | `platform/` | thin per-FPGA layers: `verilator` (simulation, 1/2/4 cores and the UART path), `ac701` (AMD Artix-7, Vivado), `gowin` (Yosys synthesis and gate-level simulation) |
-| `examples/` | `mac.strachey` (M1: the `Mod[1001]` multiply–accumulate that `decompose` splits into 7/11/13 lanes); `machines.strachey` (M2: machines entered as states and transitions, and as a state table); M3: `mac_split.strachey` (the decomposition asked for in the source), `fifo.strachey` (memories), `bits.strachey` (`Bits[n]` and its operators) |
+| `examples/` | `mac.strachey` (M1: the `Mod[1001]` multiply–accumulate that `decompose` splits into 7/11/13 lanes); `machines.strachey` (M2: machines entered as states and transitions, and as a state table); M3: `mac_split.strachey` (the decomposition asked for in the source), `fifo.strachey` (memories), `bits.strachey` (`Bits[n]` and its operators); M4: `histogram.strachey` (memories in block RAM) |
 | `tests/` | conformance: `check_axioms.sh`; `m1/run.sh` (host tools, `decompose`); `m1/executors.sh` (one `.sti` on every executor); `m2/run.sh` (a scripted prompt transcript, in Verilator or on a board, with the FPGA's Lean certificates checked); `m2/smt.sh` (Z3 against the explicit-state model checker); `m3/front.sh` (the C++ front end against the prototype, on examples, the prototype's test sources and random programs), `m3/mem.sh` and `m3/bits.sh` (memories and `Bits[n]` against independent models); `m4/run.sh` (the engine's divider, random programs on 1 and 4 cores, the first failure across cores) and `m4/bench.sh` (ticks/s, host against engine) |
 | `strachey-0.1/` | the first prototype, Strachey 0.1 (originally written under the working name *Weft*): typed language, model checker, C host runtime, 16-PE AC701 overlay. See `strachey-0.1/README.md`; run `make test` there. |
 
@@ -56,7 +56,7 @@ proc p(push: Bool, d: Bits[8], s: Int[0..7]) -> (q: Bits[8], r: Bits[8]) {
 --   decompose u by {mod 7, mod 11, mod 13}
 ```
 
-Memories and `Bits[n]` are desugared into the core (registers, mux trees and exact integer arithmetic), so every executor runs them unchanged: the host, the Lean oracle, the engine RTL and the board. Lean proves each desugaring exact (`formal/Strachey/Mem.lean`, `Bits.lean`), and the tests compare them with independent models. Mapping memories to block RAM in the engine comes with M4.
+`Bits[n]` is desugared into the core (exact integer arithmetic), so every executor runs it unchanged: the host, the Lean oracle, the engine RTL and the board. Since M4 the image carries memories directly (a read is one `mrd` node, a write a record applied after the tick's reads), and the engine keeps them in block RAM. Lean proves the desugarings and the memory semantics exact (`formal/Strachey/Bits.lean`, `Mem.lean`), and the tests compare them with independent models.
 
 ## A faster engine (M4, in progress)
 
@@ -68,7 +68,7 @@ make -C platform/verilator build/engine_sim_8
 tests/m4/bench.sh 1 4 8                   # ticks/s: host (1 thread) against 1, 4, 8 cores
 ```
 
-On a 64-cell ring, 8 cores run at 56,400 ticks/s, about 1.4× one host thread. On small designs the engine is still 2–7× slower than the host: there, the cost of starting each job (header, arguments, root tuple) dominates. `docs/plan.md` has the full table and the next steps.
+Memories live in the block RAM of the core that runs their instance: a read is one node, and writes are applied in place after the tick's reads (`examples/histogram.strachey`). On a 64-cell ring, 8 cores run at 56,400 ticks/s, about 1.4× one host thread. On small designs the engine is still 2–7× slower than the host: there, the cost of starting each job (header, arguments, root tuple) dominates. `docs/plan.md` has the full table and the next steps.
 
 ## The prompt on the FPGA (M2)
 

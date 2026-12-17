@@ -15,10 +15,10 @@ traffic: system junction_sys, 1 process, 2 inputs, 2 outputs, 2 registers
   checked and placed on 4 cores in N us: [u] [] [] []
 strachey> info
 strachey-mon 0.2  (PicoRV32 monitor next to the engine)
-engine: interface 0.2, 4 cores at 80 MHz
+engine: interface 0.3, 4 cores at 80 MHz
   per core: code 2048 nodes, root 2048 atoms, 256 templates/types, heap 1024, jobs 2048 words
   state 2048 words, outputs 1024 slots, 256 system inputs/outputs
-monitor: image store 0 of 40960 bytes, arena 2128 of 81920 bytes
+monitor: image store 0 of 40960 bytes, arena 2168 of 81920 bytes
 strachey> show
 system junction_sys (image traffic)
   input  car_ns       Bool  = false
@@ -65,8 +65,8 @@ strachey> set car_ns maybe
 strachey> peek nothing
 no input, output or register called 'nothing' (try: show)
 strachey> run 150 2 3
-checksum 705099e88f662fab  ticks=150 lanes=2 seed=3  cores=4  reductions=9600  cycles=49995
-  0.62 ms at 80 MHz: 480048 ticks/s
+checksum 705099e88f662fab  ticks=150 lanes=2 seed=3  cores=4  reductions=9600  cycles=47891
+  0.59 ms at 80 MHz: 501138 ticks/s
 strachey> load counter
 counter: system bcd4, 4 processes, 1 input, 4 outputs, 8 registers
   checked and placed on 4 cores in N us: [u0] [u1] [u2] [u3]
@@ -86,7 +86,7 @@ tick 10: tick=true  -> d0=0 d1=0 d2=0 d3=0
 tick 11: tick=true  -> d0=1 d1=1 d2=0 d3=0
 strachey> step 1000
 tick 1011: tick=true  -> d0=1 d1=1 d2=0 d3=1
-1000 ticks in 150225 cycles (1.87 ms)
+1000 ticks in 125225 cycles (1.56 ms)
 strachey> peek u3.d d0
   u3.d = 1
   d0 = 1
@@ -127,8 +127,8 @@ strachey> load mac_rns
 mac_rns: system mac_top, 5 processes, 3 inputs, 2 outputs, 4 registers
   checked and placed on 4 cores in N us: [w] [u] [u__mod7 u__mod13] [u__mod11]
 strachey> run 150 2 3
-checksum 58634c8364d88268  ticks=150 lanes=2 seed=3  cores=4  reductions=9600  cycles=65725
-  0.82 ms at 80 MHz: 365157 ticks/s
+checksum 58634c8364d88268  ticks=150 lanes=2 seed=3  cores=4  reductions=9600  cycles=61813
+  0.77 ms at 80 MHz: 388267 ticks/s
 strachey> !put $T/build/rns_mac.sti rnsmac
 stored rnsmac (2552 bytes)
 strachey> ls
@@ -146,15 +146,30 @@ strachey> load rnsmac
 rnsmac: system rns_mac, 5 processes, 3 inputs, 1 output, 4 registers
   checked and placed on 4 cores in N us: [mon] [c7 ref] [c11] [c13]
 strachey> run 150 2 3
-checksum bc0821cc62a7650f  ticks=150 lanes=2 seed=3  cores=4  reductions=9000  cycles=56773
-  0.70 ms at 80 MHz: 422736 ticks/s
+checksum bc0821cc62a7650f  ticks=150 lanes=2 seed=3  cores=4  reductions=9000  cycles=54061
+  0.67 ms at 80 MHz: 443942 ticks/s
 strachey> rm rnsmac
+strachey> !put $T/build/fifo.sti fifo
+stored fifo (2176 bytes)
+strachey> load fifo
+fifo: system memories, 2 processes, 8 inputs, 3 outputs, 5 registers, 24 memory words
+  checked and placed on 4 cores in N us: [f] [g] [] []
+strachey> run 150 2 3
+checksum 7f2b5f7acb54531d  ticks=150 lanes=2 seed=3  cores=4  reductions=6600  cycles=136239
+  1.70 ms at 80 MHz: 176161 ticks/s
+strachey> step
+tick 150: push=false pop=true d=165 wa=1 wb=2 we=true ra=0 e=220  -> q=255 count=1 r=152
+strachey> step
+tick 151: push=false pop=false d=139 wa=0 wb=3 we=false ra=2 e=126  -> q=181 count=0 r=147
+strachey> lattice
+machine: the design has memories (not supported here yet)
+strachey> rm fifo
 strachey> load ring
 ring: system ring, 12 processes, 1 input, 1 output, 24 registers
   checked and placed on 4 cores in N us: [c0 c4 c8] [c1 c5 c9] [c2 c6 c10] [c3 c7 c11]
 strachey> run 2000
-checksum c79d8e9e8cbb425f  ticks=2000 lanes=1 seed=1  cores=4  reductions=576000  cycles=1135400
-  14.19 ms at 80 MHz: 140919 ticks/s
+checksum c79d8e9e8cbb425f  ticks=2000 lanes=1 seed=1  cores=4  reductions=576000  cycles=1045354
+  13.06 ms at 80 MHz: 153058 ticks/s
 # Hartmanis-Stearns at the prompt: the machine is read off the engine, minimised, and split
 strachey> load mod6
 mod6: system mod6, 1 process, 1 input, 1 output, 1 register
@@ -241,14 +256,14 @@ strachey> load m6split
 m6split: system mod6_hs, 3 processes, 1 input, 1 output, 2 registers
   checked and placed on 4 cores in N us: [o] [c2] [c1] []
 strachey> run 1000 2 1
-checksum b673b8a3f4603fc6  ticks=1000 lanes=2 seed=1  cores=4  reductions=50000  cycles=180042
-  2.25 ms at 80 MHz: 888681 ticks/s
+checksum b673b8a3f4603fc6  ticks=1000 lanes=2 seed=1  cores=4  reductions=50000  cycles=178038
+  2.22 ms at 80 MHz: 898684 ticks/s
 strachey> rm m6split
 strachey> load traffic
 traffic: system junction_sys, 1 process, 2 inputs, 2 outputs, 2 registers
   checked and placed on 4 cores in N us: [u] [] [] []
 strachey> lattice
-machine of traffic: 28 reachable states x 4 input combinations, evaluated on the engine in 16.13 ms
+machine of traffic: 28 reachable states x 4 input combinations, evaluated on the engine in 15.99 ms
   minimal: 28 states (the Myhill-Nerode classes of its input/output behaviour)
 SP partitions (Hartmanis-Stearns), besides 0 and 1: 0
   no two of them meet in 0: no parallel decomposition
@@ -314,8 +329,8 @@ strachey> load endser
 endser: system ends_hs, 3 processes, 1 input, 1 output, 2 registers
   checked and placed on 4 cores in N us: [c2] [o] [c1] []
 strachey> run 1000 2 1
-checksum c0f7ff1ca34da7d4  ticks=1000 lanes=2 seed=1  cores=4  reductions=36000  cycles=180026
-  2.25 ms at 80 MHz: 888760 ticks/s
+checksum c0f7ff1ca34da7d4  ticks=1000 lanes=2 seed=1  cores=4  reductions=36000  cycles=178022
+  2.22 ms at 80 MHz: 898765 ticks/s
 strachey> rm endser
 strachey> load mod6
 mod6: system mod6, 1 process, 1 input, 1 output, 1 register
@@ -417,8 +432,8 @@ strachey> load machs
 machs: system machines_hs, 3 processes, 3 inputs, 4 outputs, 2 registers
   checked and placed on 4 cores in N us: [o] [c1] [c2] []
 strachey> run 1000 2 1
-checksum c70847514add1610  ticks=1000 lanes=2 seed=1  cores=4  reductions=482000  cycles=544265
-  6.80 ms at 80 MHz: 293974 ticks/s
+checksum c70847514add1610  ticks=1000 lanes=2 seed=1  cores=4  reductions=482000  cycles=510261
+  6.37 ms at 80 MHz: 313565 ticks/s
 strachey> rm machs
 # symbolic values: the step as terms, simplified; checked against the engine on random values
 strachey> load mac

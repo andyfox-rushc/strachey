@@ -15,6 +15,12 @@
 // of drawn, and the state vector (region 10) and the last tick's outputs (region 11) can be read
 // and written by name.
 //
+// Interface 0.3 adds memories (image 0.2): each instance's memory area follows the registers in
+// the state vector (words nstate .. nstate+nmem-1). The owner core reads and writes it in its
+// own state copy during the tick (strachey_core), so the commit between ticks copies registers
+// only; the area is initialised with the registers at the start of each lane, and a host read
+// of a memory word comes from the owner core's copy.
+//
 // The host sees a word-addressed bus (26-bit address, 64-bit data); see engine_map.md.
 // The image is placed by the host loader (cpp/src/device.cpp), which is where load-time
 // adaptation happens: the same .sti runs on any NCORES.
@@ -38,7 +44,7 @@ module strachey_engine #(
     localparam [7:0] CA8 = CA, RA8 = RA, TA8 = TA, JA8 = JA, SA8 = SA, OA8 = OA, HA8 = HA, AA8 = AA, XA8 = XA;
 
     // ------------------------------------------------------------ registers
-    reg [63:0] ticks, lanes, seed, nstate, nin, nout;
+    reg [63:0] ticks, lanes, seed, nstate, nin, nout, nmem;
     reg [63:0] checksum, tick, lane, cycles;
     reg [63:0] f_tick, f_lane, f_info, f_value;
     reg        running, done_flag;
@@ -69,8 +75,9 @@ module strachey_engine #(
 
     reg  [SA-1:0] m_sa;  reg [63:0] init_q; reg [CB-1:0] own_q;
     reg  [XA-1:0] m_xa;  reg [63:0] outt_q, inlo_q, incd_q;
+    reg  [CB-1:0] own_h;                 // the owner of the state word the host reads
     always @(posedge clk) begin
-        init_q <= init_m[m_sa]; own_q <= own_m[m_sa];
+        init_q <= init_m[m_sa]; own_q <= own_m[m_sa]; own_h <= own_m[off[SA-1:0]];
         outt_q <= outt_m[m_xa]; inlo_q <= inlo_m[m_xa]; incd_q <= incd_m[m_xa];
     end
 
@@ -81,7 +88,7 @@ module strachey_engine #(
     reg  [SA-1:0] n_ra;
     reg  [OA-1:0] o_ra;
     wire [NCORES-1:0]    c_done, c_failed, c_fkind;
-    wire [64*NCORES-1:0] c_n, c_o, c_fval, c_red;
+    wire [64*NCORES-1:0] c_n, c_o, c_fval, c_red, c_x;
     wire [16*NCORES-1:0] c_finst, c_fidx;
 
     // the image's read-only part: one strachey_codebank per pair of cores
@@ -119,6 +126,7 @@ module strachey_engine #(
             .c2_q(k_c2[64*g +: 64]), .c3_q(k_c3[64*g +: 64]),
             .r_ra(k_rra[RA*g +: RA]), .r_q(k_r[64*g +: 64]),
             .t_ra(k_tra[TA*g +: TA]), .td_q(k_td[64*g +: 64]), .tlo_q(k_tlo[64*g +: 64]), .thi_q(k_thi[64*g +: 64]),
+            .x_ra(off[SA-1:0]), .x_q(c_x[64*g +: 64]),
             .go(go), .done(c_done[g]),
             .n_raddr(n_ra), .n_rdata(c_n[64*g +: 64]),
             .o_raddr(o_ra), .o_rdata(c_o[64*g +: 64]),
@@ -220,7 +228,7 @@ module strachey_engine #(
         if (running) cycles <= cycles + 1'b1;
         if (rst) begin
             es <= E_IDLE; running <= 1'b0; done_flag <= 1'b0; failed <= 1'b0; hold <= 1'b0; stop_req <= 1'b0;
-            bs <= B_IDLE; fold_pend <= 1'b0; sq_v <= 4'd0;
+            bs <= B_IDLE; fold_pend <= 1'b0; sq_v <= 4'd0; nmem <= 64'd0;
             tick <= 64'd0; lane <= 64'd0; checksum <= 64'd0;
         end else case (es)
         E_IDLE:
@@ -234,14 +242,14 @@ module strachey_engine #(
                     i <= 64'd0; es <= E_LANE;
                 end
             end
-        // ---- state := initial values (registers only; inputs are drawn each tick)
+        // ---- state := initial values (registers and memory areas; inputs are drawn each tick)
         E_INIT: begin
-            if (i < nstate) begin m_sa <= i[SA-1:0]; i <= i + 1'b1; end
-            sq_v <= {sq_v[2:0], i < nstate}; sq_a1 <= i; sq_a2 <= sq_a1;
+            if (i < nstate + nmem) begin m_sa <= i[SA-1:0]; i <= i + 1'b1; end
+            sq_v <= {sq_v[2:0], i < nstate + nmem}; sq_a1 <= i; sq_a2 <= sq_a1;
             if (sq_v[1]) begin
                 c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, sq_a2[SA-1:0]}; c_wdata <= init_q; c_wmask <= {NCORES{1'b1}};
             end
-            if (i >= nstate && sq_v[1:0] == 2'b00) begin sq_v <= 4'd0; i <= 64'd0; es <= E_LANE; end
+            if (i >= nstate + nmem && sq_v[1:0] == 2'b00) begin sq_v <= 4'd0; i <= 64'd0; es <= E_LANE; end
         end
         // ---- the lane's tables: lin[k] = H(k, lane), lout[k] = H(k, lane ^ 5157h); the unit is idle
         E_LANE: if (i >= nin && i >= nout) begin
@@ -363,6 +371,7 @@ module strachey_engine #(
             8'd11: nstate <= host_wdata;
             8'd12: nin    <= host_wdata;
             8'd13: nout   <= host_wdata;
+            8'd14: nmem   <= host_wdata;
             8'd18: checksum <= host_wdata;
             8'd25: tick   <= host_wdata;
             8'd26: lane   <= host_wdata;
@@ -391,6 +400,7 @@ module strachey_engine #(
             8'd11: rd = nstate;
             8'd12: rd = nin;
             8'd13: rd = nout;
+            8'd14: rd = nmem;
             8'd17: rd = {61'd0, failed, done_flag, running};
             8'd18: rd = checksum;
             8'd19: rd = f_tick;
@@ -404,11 +414,14 @@ module strachey_engine #(
             default: rd = 64'd0;
         endcase
     end
+    // a state word: registers and inputs from the shadow copy; a memory word (index nstate or
+    // more) from its owner core's copy, which only that core writes during a run
     reg [63:0] rd1, sh_q, ov_q;
     reg [3:0]  region1;
+    reg        mem1;
     always @(posedge clk) begin
-        rd1 <= rd; region1 <= region;
+        rd1 <= rd; region1 <= region; mem1 <= {{(64-SA){1'b0}}, off[SA-1:0]} >= nstate;
         sh_q <= shadow_m[off[SA-1:0]]; ov_q <= outv_m[off[XA-1:0]];
-        host_rdata <= region1 == 4'd10 ? sh_q : region1 == 4'd11 ? ov_q : rd1;
+        host_rdata <= region1 == 4'd10 ? (mem1 ? c_x[64*own_h +: 64] : sh_q) : region1 == 4'd11 ? ov_q : rd1;
     end
 endmodule

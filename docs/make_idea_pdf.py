@@ -623,12 +623,14 @@ def build(out):
          "models. Lean proves two\u2019s complement and RNS refinement, the \u03bcFP laws (fusion, retiming, "
          "space\u2013time folding), the memory and bit-operator desugarings, and sharing and folding in elaboration. "
          "<font name='Mono'>decompose</font> can be asked for in the source. <i>Still open:</i> value representation "
-         "declarations, abstract types, surface \u03bcFP combinators, memories in block RAM (M4)."],
+         "declarations, abstract types, surface \u03bcFP combinators."],
         ["M4 parallel performance",
          "<b>In progress.</b> The Lean semantics evaluates a template\u2019s locals in order, so the new core streams them "
          "through a six-stage pipeline with forwarding, about one node a cycle. A radix-16 divider, shared code tables and "
          "a controller that draws stimulus while the cores evaluate come with it. Per core the engine is 3.5\u20137\u00d7 faster "
-         "than in M1, and the copies between ticks now stream one word a cycle. An 8-core AC701 build met 80 MHz after "
+         "than in M1, and the copies between ticks now stream one word a cycle. Memories are carried by the image and kept "
+         "in the engine\u2019s block RAM: a read is one node, and writes are applied in place after the tick\u2019s reads, "
+         "with Lean proving this is the memory\u2019s function-update semantics. An 8-core AC701 build met 80 MHz after "
          "placement. On a 64-cell ring, 8 cores run 1.4\u20131.8\u00d7 faster than one host thread. On small designs "
          "the engine is still 2\u20137\u00d7 slower, because the cost of starting each job dominates. "
          "<i>Finding:</i> the \u2265\u2009100\u00d7 ambition is far off; the next steps are known and measured."],
@@ -642,13 +644,14 @@ def build(out):
             ["mac_split (32)", "1,438,849", "\u2014", "281,416", "390,433", "390,443"],
             ["fir (8)", "5,263,158", "206,000", "763,964", "763,964", "763,964"],
             ["traffic (32)", "1,470,588", "96,000", "503,322", "503,322", "503,322"],
-            ["fifo (165)", "294,985", "21,000", "168,148", "168,169", "168,169"],
+            ["fifo (22)", "1,459,854", "21,000", "177,114", "177,122", "177,122"],
             ["bits (304)", "180,180", "12,500", "56,599", "56,599", "56,599"],
         ], [TW * 0.22, TW * 0.16, TW * 0.17, TW * 0.15, TW * 0.15, TW * 0.15]),
         Spacer(1, 5),
         P("<font name='Mono'>tests/m4/bench.sh 1 4 8</font>. The engine\u2019s figures are exact cycle counts from the "
           "Verilator model at 80 MHz, which M1\u2019s board run matched to the cycle; every run checks its checksum "
-          "against the host\u2019s. The host\u2019s figures vary by 10\u201325% between runs on a shared machine. Only "
+          "against the host\u2019s. The host\u2019s figures vary by 10\u201325% between runs on a shared machine. fifo is "
+          "measured with its memories in block RAM (165 nodes a tick before). Only "
           "ring64 has enough independent instances to use many cores; the small designs are bound by the cost of "
           "starting each job, which is M4\u2019s next step. The full table is in "
           "<font name='Mono'>docs/plan.md</font>.", small)]))

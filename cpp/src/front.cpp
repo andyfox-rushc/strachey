@@ -906,6 +906,8 @@ Type result_type(Op op, const std::vector<Type>& ts, const Type* target) {
         need(is(ts[0], Kind::Int) && target && is(*target, Kind::Int), "narrow<> converts Int to Int");
         need(is(ts[1], Kind::Bool), "narrow guard must be Bool");
         return *target;
+    case Op::MRd:   // a memory read: the word type, given by the memory
+        return *target;
     case Op::Count: break;
     }
     throw Error("unknown operator " + name);
@@ -955,7 +957,7 @@ public:
             cs.push_back(cval(a));
             allc = allc && cs.back().has_value();
         }
-        if (allc) {   // constant folding
+        if (allc && op != Op::MRd) {   // constant folding (a memory read is not a constant)
             i64 x = *cs[0], y = cs.size() > 1 ? *cs[1] : 0, z = cs.size() > 2 ? *cs[2] : 0;
             i64 v;
             try {
@@ -1020,8 +1022,8 @@ struct Scope {
     std::map<std::string, int> regs;
     struct MemState {
         Type elem;
-        std::vector<int> words;   // the register of each word
-        std::vector<int> next;    // each word's next value, as writes accumulate
+        int index = 0;            // the memory's index in the process (sg::Proc::mems)
+        std::size_t size = 0;
     };
     std::map<std::string, MemState> mems;
 
@@ -1056,6 +1058,8 @@ public:
     std::vector<std::unique_ptr<Scope>> scopes;
     using Env = std::map<std::string, int>;
     std::vector<Scope*> mem_scopes;
+    std::vector<sg::Mem> mems;       // the memories of the process being elaborated, in order
+    std::vector<sg::Write> writes;   // its writes, in statement order
 
     // ---- Bits[n] (M3): Mod[2^n] with HDL operators, desugared into exact integer arithmetic,
     // so every executor runs them unchanged.
@@ -1188,42 +1192,35 @@ public:
         return it->second;
     }
 
-    // Read: a balanced tree of muxes over the words the address can reach. It reads the
-    // registers, so a read sees the memory before this tick's writes (read-before-write).
+    // Read: one `mrd` node (spec §6.6), which every executor evaluates directly: the engine
+    // from its block RAM. It sees the memory as it was at the start of the tick
+    // (read-before-write). formal/Strachey/Mem.lean relates this to the function-update
+    // semantics and to M3's mux-tree desugaring.
     int read(Scope& sc, const E& e, const Env& env) {
         Scope::MemState& ms = memory(sc, e->name, e->line);
         Builder& b = *sc.b;
-        int a = address(e->a, sc, env, e->name, ms.words.size(), e->line);
-        std::function<int(i64, i64)> sel = [&](i64 lo, i64 hi) -> int {
-            if (lo == hi) return ms.words[lo];
-            i64 mid = (lo + hi + 1) / 2;
-            int c = b.op(Op::Lt, {a, b.cnst(tint(mid, mid), mid)}, nullptr, e->line);
-            int l = sel(lo, mid - 1), r = sel(mid, hi);
-            return b.op(Op::Mux, {c, l, r}, nullptr, e->line);
-        };
-        return sel(b.ty(a).lo, b.ty(a).hi);
+        int a = address(e->a, sc, env, e->name, ms.size, e->line);
+        return b.op(Op::MRd, {b.cnst(tint(ms.index, ms.index), ms.index), a}, &ms.elem, e->line);
     }
 
-    // Write: each word the address can reach takes the value when enabled and addressed.
-    // Writes apply in statement order, so of two writes to one word in a tick the later wins.
+    // Write: a record (memory, enable, address, value). Executors apply a tick's writes after
+    // its reads, in statement order, so of two writes to one word in a tick the later wins.
     void write(const WorkItem& w) {
         Scope& sc = *w.sc;
         Builder& b = *sc.b;
         const WriteD& wd = *w.write;
         Scope::MemState& ms = memory(sc, wd.name, wd.line);
-        int a = address(wd.addr, sc, {}, wd.name, ms.words.size(), wd.line);
+        int a = address(wd.addr, sc, {}, wd.name, ms.size, wd.line);
         int v = coerce(expr(wd.value, sc, {}), ms.elem, b, wd.line, "write " + sc.prefix + wd.name);
-        int en = -1;
+        int en = b.cnst(tbool(), 1);
         if (wd.cond) {
             en = expr(wd.cond, sc, {});
             if (!is(b.ty(en), Kind::Bool)) serr(wd.line, "write " + wd.name + ": the condition is not Bool");
         }
-        const Type at = b.ty(a);
-        for (i64 k = at.lo; k <= at.hi; ++k) {
-            int hit = at.lo == at.hi ? b.cnst(tbool(), 1) : b.op(Op::Eq, {a, b.cnst(tint(k, k), k)}, nullptr, wd.line);
-            int c = en < 0 ? hit : b.op(Op::And, {en, hit}, nullptr, wd.line);
-            ms.next[k] = b.op(Op::Mux, {c, v, ms.next[k]}, nullptr, wd.line);
-        }
+        if (b.cval(en) && *b.cval(en) == 0) return;   // never enabled
+        sg::Write rec;
+        rec.mem = ms.index; rec.en = en; rec.addr = a; rec.val = v;
+        writes.push_back(rec);
     }
 
     Type type(const T& t) {
@@ -1465,13 +1462,18 @@ public:
                                  std::to_string(n) + " words");
             Scope::MemState ms;
             ms.elem = ty;
+            ms.size = std::size_t(n);
+            ms.index = int(mems.size());
+            sg::Mem rec;
+            rec.name = prefix + m.name;
+            rec.type = ty;
             for (i64 k = 0; k < n; ++k) {
                 i64 iv = const_value(m.list ? m.init[k] : m.init[0], m.line);
                 if (!ty.contains(iv))
                     serr(m.line, "mem " + m.name + ": initial value " + std::to_string(iv) + " not in " + pretty(ty));
-                ms.words.push_back(b.leaf(sg::NodeKind::Reg, ty, prefix + m.name + "[" + std::to_string(k) + "]", iv));
+                rec.init.push_back(iv);
             }
-            ms.next = ms.words;
+            mems.push_back(std::move(rec));
             Def d; d.k = Def::Mem;
             sc.define(m.name, d, m.line);
             sc.mems[m.name] = std::move(ms);
@@ -1586,9 +1588,11 @@ int Scope::lookup(const std::string& n, int line) {
 // and registers so port lists are stable).
 sg::Proc compact(const std::string& name, const std::vector<sg::Node>& nodes, const std::map<int, int>& nexts,
                  const std::vector<std::pair<std::string, int>>& outs,
-                 const std::vector<std::pair<std::string, int>>& asserts, const std::vector<int>& assumes) {
+                 const std::vector<std::pair<std::string, int>>& asserts, const std::vector<int>& assumes,
+                 const std::vector<sg::Write>& writes = {}) {
     std::vector<char> live(nodes.size(), 0);
     std::vector<int> stack;
+    for (auto& w : writes) { stack.push_back(w.en); stack.push_back(w.addr); stack.push_back(w.val); }
     for (auto& o : outs) stack.push_back(o.second);
     for (auto& a : asserts) stack.push_back(a.second);
     for (int a : assumes) stack.push_back(a);
@@ -1623,6 +1627,10 @@ sg::Proc compact(const std::string& name, const std::vector<sg::Node>& nodes, co
     for (auto& [n, e] : outs) p.outs.emplace_back(n, remap.at(e));
     for (auto& [n, e] : asserts) p.asserts.emplace_back(n, remap.at(e));
     for (int e : assumes) p.assumes.push_back(remap.at(e));
+    for (auto w : writes) {
+        w.en = remap.at(w.en); w.addr = remap.at(w.addr); w.val = remap.at(w.val);
+        p.writes.push_back(w);
+    }
     return p;
 }
 
@@ -1635,6 +1643,8 @@ sg::Proc Elaborator::proc_graph(const ProcDecl& decl) {
     }
     work.clear();
     mem_scopes.clear();
+    mems.clear();
+    writes.clear();
     Scope* top = make_scope(decl, "", b, inputs);
     std::vector<std::pair<std::string, int>> outs, asserts;
     std::vector<int> assumes;
@@ -1662,12 +1672,9 @@ sg::Proc Elaborator::proc_graph(const ProcDecl& decl) {
             assumes.push_back(nid);
         }
     }
-    for (Scope* sc : mem_scopes)
-        for (auto& [name, ms] : sc->mems)
-            for (std::size_t k = 0; k < ms.words.size(); ++k)
-                if (ms.next[k] != ms.words[k])
-                    nexts[ms.words[k]] = coerce(ms.next[k], ms.elem, b, 0, "write " + sc->prefix + name);
-    return compact(decl.name, b.nodes, nexts, outs, asserts, assumes);
+    sg::Proc p = compact(decl.name, b.nodes, nexts, outs, asserts, assumes, writes);
+    p.mems = mems;
+    return p;
 }
 
 sg::System Elaborator::system(const ProcDecl& decl, std::vector<sg::Proc>& procs) {

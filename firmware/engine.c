@@ -22,7 +22,7 @@ static int fits(u64 n, u32 bits, const char *what) {
 
 static u32 tsize(const Image *im, u32 u) { return im->templ[im->procs[im->insts[u].proc].step].nlocals; }
 
-const char *engine_load(const EngineInfo *E, const Image *im, u32 *core_of, u32 *sbase, u32 *nstate_out) {
+const char *engine_load(const EngineInfo *E, const Image *im, u32 *core_of, u32 *sbase, u32 *mbase, u32 *nstate_out) {
     const u32 N = im->ninst, P = (u32)E->ncores;
     if (P == 0 || P > 64) return "engine reports no cores";
 
@@ -88,7 +88,18 @@ const char *engine_load(const EngineInfo *E, const Image *im, u32 *core_of, u32 
         s += p->nreg;
         o += p->nout;
     }
-    FIT(s, E->state_bits, "state words");
+    // memory areas, after all the registers: the owner core keeps them in its own state copy
+    const u32 nstate = s;
+    for (u32 u = 0; u < N; ++u) {
+        const Proc *p = &im->procs[im->insts[u].proc];
+        mbase[u] = s;
+        for (u32 w = 0; w < p->mem_words; ++w) {
+            ew(A_INIT + s + w, (u64)p->mem_init[w]);
+            ew(A_OWN + s + w, core_of[u]);
+        }
+        s += p->mem_words;
+    }
+    FIT(s, E->state_bits, "state words (registers and memories)");
     FIT(o, E->out_bits, "output slots");
     for (u32 k = 0; k < nin; ++k) {
         const Type *ty = &im->types[im->input_types[k]];
@@ -112,7 +123,8 @@ const char *engine_load(const EngineInfo *E, const Image *im, u32 *core_of, u32 
             FIT(w + 3 + R + I, limit, "job words");
             ew(A_JOB + (c << 16) + w++, (u64)p->step | (R << 16) | (I << 32) | (O << 48));
             ew(A_JOB + (c << 16) + w++, (u64)sbase[u] | ((u64)obase[u] << 24) | (A << 48));
-            ew(A_JOB + (c << 16) + w++, u);
+            FIT(p->writes, 10, "memory writes");
+            ew(A_JOB + (c << 16) + w++, (u64)u | ((u64)mbase[u] << 16) | ((u64)p->writes << 40));
             for (u32 r = 0; r < R; ++r) ew(A_JOB + (c << 16) + w++, sbase[u] + r);
             for (u32 k = 0; k < I; ++k) {
                 const Source *src = &ir->inputs[k];
@@ -122,10 +134,11 @@ const char *engine_load(const EngineInfo *E, const Image *im, u32 *core_of, u32 
         }
         ew(A_JOB + (c << 16), count);
     }
-    ew(R_NSTATE, s);
+    ew(R_NSTATE, nstate);
+    ew(R_NMEM, s - nstate);
     ew(R_NIN, nin);
     ew(R_NOUT, im->nout);
-    *nstate_out = s;
+    *nstate_out = nstate;
     return NULL;
 }
 

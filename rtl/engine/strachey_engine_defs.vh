@@ -36,6 +36,7 @@
 `define P_WRAP   5'd23
 `define P_SAT    5'd24
 `define P_MUX    5'd25
+`define P_MRD    5'd26   // memory read (image 0.2): word off + a of the instance's memory area
 
-// engine identity, read at control register 0: "STRE", engine interface 0.1
-`define ENGINE_MAGIC 64'h5354524500000002   // "STRE", engine interface 0.2
+// engine identity, read at control register 0
+`define ENGINE_MAGIC 64'h5354524500000003   // "STRE", engine interface 0.3 (memories)

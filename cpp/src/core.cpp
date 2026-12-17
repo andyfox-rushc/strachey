@@ -8,7 +8,7 @@ namespace strachey {
 namespace {
 constexpr std::array<const char*, static_cast<int>(Op::Count)> kNames = {
     "add", "sub", "mul", "div", "mod", "min", "max", "eq", "ne", "lt", "le", "and", "or", "xor",
-    "madd", "msub", "mmul", "narrow", "neg", "abs", "not", "val", "mneg", "wrap", "sat", "mux"};
+    "madd", "msub", "mmul", "narrow", "neg", "abs", "not", "val", "mneg", "wrap", "sat", "mux", "mrd"};
 
 i64 parse_int(const std::string& s) {
     std::size_t used = 0;
@@ -21,6 +21,7 @@ i64 parse_int(const std::string& s) {
 int arity(Op op) {
     if (op <= Op::Narrow) return 2;
     if (op <= Op::Sat) return 1;
+    if (op == Op::MRd) return 2;
     return 3;
 }
 

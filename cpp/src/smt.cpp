@@ -27,10 +27,13 @@ std::string args_of(u32 arity) {
 }
 
 // The definitions for template `tid`: one function per local, one per root element, and
-// fail_<tid> (some narrow obligation fails) and ok_<tid> (every assert holds).
+// fail_<tid> (some narrow obligation fails) and ok_<tid> (every assert holds). Their
+// parameters are the template's arguments, then the words of the process's memory area
+// (memories, spec §6.6): an mrd is a choice among the words of its memory.
 void define_template(std::ostringstream& o, const Image& im, u32 tid, const ProcRec* p) {
     const Template& tp = im.templates[tid];
-    const std::string A = args_of(tp.arity);
+    const u32 NA = tp.arity + (p ? p->mem_words() : 0);
+    const std::string A = args_of(NA);
     auto atom = [&](u64 a) -> std::string {
         switch (atom::tag(a)) {
         case Tag::Int: return lit(atom::int_value(a));
@@ -101,14 +104,25 @@ void define_template(std::ostringstream& o, const Image& im, u32 tid, const Proc
             break;
         case Op::Sat: e = "(ite (< " + x + " " + lo + ") " + lo + " (ite (> " + x + " " + hi + ") " + hi + " " + x + "))"; break;
         case Op::Mux: e = "(ite (= " + x + " 0) " + z + " " + y + ")"; break;
+        case Op::MRd: {
+            if (!p) throw Error("smt: mrd outside a process");
+            const i64 off = atom::int_value(n.atoms[1]);
+            u32 size = 0;
+            for (std::size_t k = 0; k < p->mem_names.size(); ++k)
+                if (static_cast<i64>(p->mem_offset(k)) == off) size = p->mem_sizes[k];
+            e = "a" + std::to_string(tp.arity + off + size - 1);
+            for (i64 i = static_cast<i64>(size) - 2; i >= 0; --i)
+                e = "(ite (= " + y + " " + lit(i) + ") a" + std::to_string(tp.arity + off + i) + " " + e + ")";
+            break;
+        }
         case Op::Count: throw Error("smt: bad operator");
         }
-        o << "(define-fun t" << tid << "_" << j << " " << params(tp.arity) << " Int " << e << ")\n";
+        o << "(define-fun t" << tid << "_" << j << " " << params(NA) << " Int " << e << ")\n";
     }
     const TNode& root = tp.locals[tp.root];
     for (std::size_t i = 1; i < root.atoms.size(); ++i)
-        o << "(define-fun r" << tid << "_" << (i - 1) << " " << params(tp.arity) << " Int " << atom(root.atoms[i]) << ")\n";
-    o << "(define-fun fail" << tid << " " << params(tp.arity) << " Bool "
+        o << "(define-fun r" << tid << "_" << (i - 1) << " " << params(NA) << " Int " << atom(root.atoms[i]) << ")\n";
+    o << "(define-fun fail" << tid << " " << params(NA) << " Bool "
       << (fails.empty() ? std::string("false") : fails.size() == 1 ? fails[0] : "(or " + [&] {
              std::string s;
              for (auto& f : fails) s += " " + f;
@@ -122,7 +136,7 @@ void define_template(std::ostringstream& o, const Image& im, u32 tid, const Proc
         for (std::size_t a = 0; a < p->assert_names.size(); ++a) ok += " (= (r" + std::to_string(tid) + "_" + std::to_string(R + O + a) + A + ") 1)";
         ok += ")";
     }
-    o << "(define-fun ok" << tid << " " << params(tp.arity) << " Bool " << ok << ")\n";
+    o << "(define-fun ok" << tid << " " << params(NA) << " Bool " << ok << ")\n";
 }
 
 std::string sv(u32 u, u32 j, unsigned t) { return "s_" + std::to_string(u) + "_" + std::to_string(j) + "_" + std::to_string(t); }
@@ -132,14 +146,24 @@ std::string in_range(const std::string& v, const Type& t) {
     return "(and (<= " + lit(t.lo) + " " + v + ") (<= " + v + " " + lit(t.hi) + "))";
 }
 
-// The arguments of instance u's step at tick t: its registers, then its inputs.
+// The arguments of instance u's step at tick t: its registers, then its inputs, then its
+// memory words (state variables after the registers).
 std::string inst_args(const Image& im, u32 u, unsigned t) {
     const InstRec& ir = im.insts[u];
     const ProcRec& p = im.procs[ir.proc];
+    const u32 R = static_cast<u32>(p.reg_names.size());
     std::string s;
-    for (u32 j = 0; j < p.reg_names.size(); ++j) s += " " + sv(u, j, t);
+    for (u32 j = 0; j < R; ++j) s += " " + sv(u, j, t);
     for (const SourceRec& src : ir.inputs) s += " " + (src.kind == 0 ? xv(src.a, t) : sv(src.a, src.b, t));
+    for (u32 w = 0; w < p.mem_words(); ++w) s += " " + sv(u, R + w, t);
     return s;
+}
+
+// The type of memory word w of process p.
+const Type& word_type(const Image& im, const ProcRec& p, u32 w) {
+    for (std::size_t k = 0; k < p.mem_sizes.size(); ++k)
+        if (w < p.mem_offset(k) + p.mem_sizes[k]) return im.types[p.mem_types[k]];
+    throw Error("smt: memory word out of range");
 }
 
 // --- a minimal reader for the solver's answers: "sat"/"unsat", then ((name value) ...)
@@ -189,6 +213,12 @@ std::string unroll(const Image& im, unsigned ticks, bool from_init) {
                 if (t == 0 && from_init) o << "(assert (= " << sv(u, j, 0) << " " << lit(p.init[j]) << "))\n";
                 if (t == 0 && !from_init) o << "(assert " << in_range(sv(u, j, 0), im.types[p.reg_types[j]]) << ")\n";
             }
+            const u32 R = static_cast<u32>(p.reg_names.size());
+            for (u32 w = 0; w < p.mem_words(); ++w) {
+                o << "(declare-const " << sv(u, R + w, t) << " Int)\n";
+                if (t == 0 && from_init) o << "(assert (= " << sv(u, R + w, 0) << " " << lit(p.mem_init[w]) << "))\n";
+                if (t == 0 && !from_init) o << "(assert " << in_range(sv(u, R + w, 0), word_type(im, p, w)) << ")\n";
+            }
         }
         for (u32 k = 0; k < im.input_names.size(); ++k) {
             o << "(declare-const " << xv(k, t) << " Int)\n";
@@ -199,6 +229,19 @@ std::string unroll(const Image& im, unsigned ticks, bool from_init) {
                 const ProcRec& p = im.procs[im.insts[u].proc];
                 for (u32 j = 0; j < p.reg_names.size(); ++j)
                     o << "(assert (= " << sv(u, j, t) << " (r" << p.step << "_" << j << inst_args(im, u, t - 1) << ")))\n";
+                // memory words: the tick's writes in order, the later one winning
+                const u32 R = static_cast<u32>(p.reg_names.size()), W0 = p.root_size() - 4 * p.writes;
+                const std::string args = inst_args(im, u, t - 1);
+                auto rv = [&](u32 i) { return "(r" + std::to_string(p.step) + "_" + std::to_string(i) + args + ")"; };
+                for (u32 w = 0; w < p.mem_words(); ++w) {
+                    std::string v = sv(u, R + w, t - 1);
+                    for (u32 k = 0; k < p.writes; ++k) {
+                        const u32 b = W0 + 4 * k;
+                        v = "(ite (and (= " + rv(b) + " 1) (= (+ " + rv(b + 1) + " " + rv(b + 2) + ") " + lit(w) + ")) " +
+                            rv(b + 3) + " " + v + ")";
+                    }
+                    o << "(assert (= " << sv(u, R + w, t) << " " << v << "))\n";
+                }
             }
         // named per instance, so a counterexample can say what failed
         for (u32 u = 0; u < im.insts.size(); ++u) {

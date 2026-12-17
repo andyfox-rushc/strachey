@@ -17,8 +17,9 @@ typedef struct {
 
 int  engine_probe(EngineInfo *e);                         // 0 if no engine answers
 // Places the image on the engine's cores; returns NULL or the reason it does not fit.
-// core_of[u] receives each instance's core, sbase[u] its first state word.
-const char *engine_load(const EngineInfo *e, const Image *im, u32 *core_of, u32 *sbase, u32 *nstate);
+// core_of[u] receives each instance's core, sbase[u] its first state word, mbase[u] the first
+// word of its memory area (after all the registers: words nstate .. nstate+nmem-1).
+const char *engine_load(const EngineInfo *e, const Image *im, u32 *core_of, u32 *sbase, u32 *mbase, u32 *nstate);
 // One engine command: CTRL bits (start/continue/hold). Waits; Ctrl-C asks the engine to stop
 // at the next tick boundary.
 void engine_go(u32 ctrl, u64 ticks, u64 lanes, u64 seed, RunResult *r, int *interrupted);

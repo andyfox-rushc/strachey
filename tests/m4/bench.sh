@@ -17,13 +17,14 @@ CORES=("$@"); [ ${#CORES[@]} -gt 0 ] || CORES=(1 2 4)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 
 for ex in counter traffic fir rns_mac; do "$B" compile "$PROTO/examples/$ex.strachey" -o "$T/$ex.sti" >/dev/null; done
-for ex in mac machines fifo bits mac_split; do "$B" compile "$ROOT/examples/$ex.strachey" -o "$T/$ex.sti" >/dev/null; done
+for ex in mac machines fifo bits mac_split histogram; do "$B" compile "$ROOT/examples/$ex.strachey" -o "$T/$ex.sti" >/dev/null; done
 python3 "$PROTO/examples/gen_ring.py" 64 3 > "$T/ring64.strachey"
 "$B" compile "$T/ring64.strachey" -o "$T/ring64.sti" >/dev/null
 
 # design: engine ticks, host ticks
 DESIGNS=(ring64:400:20000 mac_split:2000:200000 fir:2000:200000 rns_mac:2000:200000
-         traffic:2000:200000 machines:2000:200000 fifo:2000:200000 bits:2000:200000)
+         traffic:2000:200000 machines:2000:200000 fifo:2000:200000 bits:2000:200000
+         histogram:2000:200000)
 
 hdr="| design | nodes/tick | host, 1 thread |"; sep="|---|---|---|"
 for c in "${CORES[@]}"; do hdr="$hdr engine, $c core$([ "$c" = 1 ] || echo s) |"; sep="$sep---|"; done

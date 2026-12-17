@@ -14,7 +14,10 @@ const char *hs_extract(const Image *im, const u32 *sbase, Mach *m) {
     memset(m, 0, sizeof *m);
     m->nin = im->ninputs;
     m->nout = im->nout;
-    for (u32 u = 0; u < im->ninst; ++u) m->nreg += im->procs[im->insts[u].proc].nreg;
+    for (u32 u = 0; u < im->ninst; ++u) {
+        if (im->procs[im->insts[u].proc].nmem) return "the design has memories (not supported here yet)";
+        m->nreg += im->procs[im->insts[u].proc].nreg;
+    }
     u64 nx = 1;
     for (u32 k = 0; k < m->nin; ++k) {
         nx *= in_card(im, k);
@@ -398,17 +401,17 @@ Image *hs_build(const Image *orig, const Mach *m, const Part *p1, const Part *p2
     if (!im->procs || !bname || !t1 || !t2 || !i1 || !i2 || !oin || !oint || !onames || !otypes) return NULL;
     bname[0] = "b";
     *t1 = TP1; *t2 = TP2; *i1 = p1->blk[0]; *i2 = p2->blk[0];
-    im->procs[0] = (Proc){"comp1", 0, 1, bname, t1, i1, NI, orig->input_names, orig->input_types, 0, NULL, NULL, 0, NULL, 0};
+    im->procs[0] = (Proc){"comp1", 0, 1, bname, t1, i1, NI, orig->input_names, orig->input_types, 0, NULL, NULL, 0, NULL, 0, 0, NULL, NULL, NULL, NULL, 0, NULL, 0};
     if (serial) {           // the tail reads the front's block, then the inputs
         const char **tin = arena_alloc((1 + NI) * sizeof(char *));
         u32 *tint = arena_alloc((1 + NI) * 4);
         if (!tin || !tint) return NULL;
         tin[0] = "b1"; tint[0] = TP1;
         for (u32 k = 0; k < NI; ++k) { tin[1 + k] = orig->input_names[k]; tint[1 + k] = orig->input_types[k]; }
-        im->procs[1] = (Proc){"tail", 1, 1, bname, t2, i2, 1 + NI, tin, tint, 0, NULL, NULL, 0, NULL, 0};
+        im->procs[1] = (Proc){"tail", 1, 1, bname, t2, i2, 1 + NI, tin, tint, 0, NULL, NULL, 0, NULL, 0, 0, NULL, NULL, NULL, NULL, 0, NULL, 0};
         im->procs[0].name = "front";
     } else
-        im->procs[1] = (Proc){"comp2", 1, 1, bname, t2, i2, NI, orig->input_names, orig->input_types, 0, NULL, NULL, 0, NULL, 0};
+        im->procs[1] = (Proc){"comp2", 1, 1, bname, t2, i2, NI, orig->input_names, orig->input_types, 0, NULL, NULL, 0, NULL, 0, 0, NULL, NULL, NULL, NULL, 0, NULL, 0};
     oin[0] = "b1"; oin[1] = "b2"; oint[0] = TP1; oint[1] = TP2;
     for (u32 k = 0; k < NI; ++k) { oin[2 + k] = orig->input_names[k]; oint[2 + k] = orig->input_types[k]; }
     for (u32 k = 0; k < NO; ++k) {
@@ -417,7 +420,7 @@ Image *hs_build(const Image *orig, const Mach *m, const Part *p1, const Part *p2
         onames[k] = orig->outputs[k].name;
         otypes[k] = op->out_types[o->out];
     }
-    im->procs[2] = (Proc){"out", 2, 0, NULL, NULL, NULL, 2 + NI, oin, oint, NO, onames, otypes, 0, NULL, 0};
+    im->procs[2] = (Proc){"out", 2, 0, NULL, NULL, NULL, 2 + NI, oin, oint, NO, onames, otypes, 0, NULL, 0, 0, NULL, NULL, NULL, NULL, 0, NULL, 0};
     // instances: c1 and c2 read the system inputs; o reads both blocks (registered) and the inputs
     im->system = system;
     im->ninputs = NI; im->input_names = orig->input_names; im->input_types = orig->input_types;

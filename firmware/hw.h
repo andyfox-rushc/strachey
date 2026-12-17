@@ -34,7 +34,7 @@ static inline u64 er(u32 addr) {
 #define REGION(r) ((u32)(r) << 22)
 enum {
     R_MAGIC = 0, R_NCORES = 1, R_WIDTHS = 2, R_WIDTHS2 = 3,
-    R_TICKS = 8, R_LANES = 9, R_SEED = 10, R_NSTATE = 11, R_NIN = 12, R_NOUT = 13,
+    R_TICKS = 8, R_LANES = 9, R_SEED = 10, R_NSTATE = 11, R_NIN = 12, R_NOUT = 13, R_NMEM = 14,
     R_CTRL = 16, R_STATUS = 17, R_CHECKSUM = 18, R_FAIL_TICK = 19, R_FAIL_LANE = 20,
     R_FAIL_INFO = 21, R_FAIL_VALUE = 22, R_CYCLES = 23, R_REDUCTIONS = 24, R_TICK = 25, R_LANE = 26,
 };
@@ -49,7 +49,7 @@ enum {
 #define A_INPUT REGION(9)
 #define A_STATE REGION(10)
 #define A_OUTV  REGION(11)
-#define ENGINE_MAGIC 0x5354524500000002ull
+#define ENGINE_MAGIC 0x5354524500000003ull   // "STRE", engine interface 0.3 (memories)
 #define CTRL_START 1u
 #define CTRL_CONTINUE 2u
 #define CTRL_HOLD 4u

@@ -32,6 +32,13 @@ ls
 load rnsmac
 run 150 2 3
 rm rnsmac
+!put build/fifo.sti fifo
+load fifo
+run 150 2 3
+step
+step
+lattice
+rm fifo
 load ring
 run 2000
 # Hartmanis-Stearns at the prompt: the machine is read off the engine, minimised, and split

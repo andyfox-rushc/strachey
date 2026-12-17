@@ -1,4 +1,4 @@
-# The Strachey engine: host bus and memory map (interface 0.2)
+# The Strachey engine: host bus and memory map (interface 0.3)
 
 The engine (`strachey_engine.v`) is a word-addressed bus slave: 26-bit address, 64-bit data, reads valid two cycles after the address. It has two masters, arbitrated by `rtl/link/strachey_bus_arb.v` (the host link has priority):
 
@@ -23,15 +23,17 @@ Address bits 25:22 select a region. The offset is bits 21:0.
 | 7 | OWN: the core that computes each register | state index |
 | 8 | OUTT: system output k | k; value `core[15:0] · slot[47:16]` |
 | 9 | INPUT: system input k | `2·k` → lo, `2·k+1` → card |
-| 10 | STATE: the state vector | state index; a read returns a shadow copy, a write goes to every core's copy |
+| 10 | STATE: the state vector | state index; a read returns a shadow copy (a memory word: the owner core's copy), a write goes to every core's copy |
 | 11 | OUTV: the system outputs of the last tick run | k |
 
-**State vector.** Indices `0 … nin−1` are the system inputs, which the controller draws every tick. After them come each instance's registers, starting at its `sbase`. Every core holds a copy. At each tick barrier, the controller broadcasts each register's next value from its owner core into all the copies.
+**State vector.** Indices `0 … nin−1` are the system inputs, which the controller draws every tick. After them come each instance's registers, starting at its `sbase`, up to NSTATE. Every core holds a copy. At each tick barrier, the controller broadcasts each register's next value from its owner core into all the copies.
+
+**Memories** (image 0.2, spec §6.6) follow, at indices `NSTATE … NSTATE+NMEM−1`: each instance's memory area starts at its `mbase`. Only the owner core uses them: its `mrd` nodes read its own copy, and its root stage applies the instance's writes to that copy, in order, after the instance's reads. The commit between ticks copies registers only, so a memory costs nothing between ticks. INIT and OWN cover memory words too; the controller writes the initial words into every copy at the start of each lane. After a failing tick, memory words may already hold that tick's writes (the registers do not).
 
 **Job list** for one core: word 0 is the job count. Each job is then:
 1. `tid[15:0] · nreg[31:16] · nin[47:32] · nout[63:48]`;
 2. `sbase[23:0] · obase[47:24] · nasrt[63:48]`;
-3. the instance id;
+3. `inst[15:0] · mbase[39:16] · nwr[49:40]`: the instance id, its memory area and its number of memory writes (the last 4·nwr atoms of the root tuple);
 4. `nreg + nin` argument state indices: the registers, then the inputs. An input points at a system input, or at another instance's register, which keeps the link registered (F3).
 
 Jobs appear in increasing instance order, so a core's first failure is its lowest instance.
@@ -40,11 +42,11 @@ Jobs appear in increasing instance order, so a core's first failure is its lowes
 
 | # | name | |
 |---|---|---|
-| 0 | MAGIC | `0x5354524500000002` ("STRE", interface 0.2) |
+| 0 | MAGIC | `0x5354524500000003` ("STRE", interface 0.3) |
 | 1 | NCORES | |
 | 2 | WIDTHS | table address bits: `TA · JA<<8 · SA<<16 · OA<<24 · HA<<32 · AA<<40 · XA<<48` |
 | 3 | WIDTHS2 | `CA · RA<<8` |
-| 8–13 | TICKS, LANES, SEED, NSTATE, NIN, NOUT | written by the host before a run |
+| 8–14 | TICKS, LANES, SEED, NSTATE, NIN, NOUT, NMEM | written by the host before a run; NSTATE counts inputs and registers, NMEM the memory words after them |
 | 16 | CTRL | bit 0 start (from the initial state, tick 0); bit 1 continue (from the current state and TICK, LANE); bit 2 hold the inputs (no stimulus: the inputs are what STATE holds); bit 3 stop at the next tick boundary |
 | 17 | STATUS | bit 0 running, bit 1 done, bit 2 failed |
 | 18 | CHECKSUM | the golden checksum (spec §4.4); writable, so a continued run extends it |
@@ -55,4 +57,4 @@ Jobs appear in increasing instance order, so a core's first failure is its lowes
 
 **Stepping.** The prompt's `step`, `set`, `peek` and `poke` are built from these: poke STATE, then CTRL = continue (+ hold) with TICKS = 1, then read STATE and OUTV. `machine` uses the same step to evaluate a design's transition function from every reachable state and input.
 
-Interface 0.1 (M1) had no regions 10 and 11, CTRL was start only, and frames had no DLE prefix.
+Interface 0.1 (M1) had no regions 10 and 11, CTRL was start only, and frames had no DLE prefix. Interface 0.2 (M2) had no NMEM, and job word 2 was the instance id alone.

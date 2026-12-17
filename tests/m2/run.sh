@@ -19,6 +19,7 @@ norm() { sed -E -e 's/ in [0-9]+ us:/ in N us:/' -e "s|$T/|\$T/|g"; }
 mkdir -p "$T/build"
 (cd "$ROOT/strachey-0.1" && python3 -m strachey compile examples/rns_mac.strachey -o "$T/rns_mac.sg" >/dev/null)
 "$B" compile "$T/rns_mac.sg" -o "$T/build/rns_mac.sti" >/dev/null
+"$B" compile "$ROOT/examples/fifo.strachey" -o "$T/build/fifo.sti" >/dev/null   # memories (image 0.2)
 sed "s|!put build/|!put $T/build/|" "$HERE/prompt.cmds" > "$T/prompt.cmds"
 
 check() {   # name transcript
@@ -48,6 +49,7 @@ awk '/^strachey> load /{img=$3} /^checksum /{print img, $3, $4, $5, $2}' "$T/sim
 while read -r img t l s sum; do
     case $img in
         rnsmac) file=$T/build/rns_mac.sti ;;
+        fifo) file=$T/build/fifo.sti ;;
         m6split) file=$ROOT/firmware/build/demos/mod6.sti ;;   # made at the prompt: must behave as mod6
         machs) file=$ROOT/firmware/build/demos/machines.sti ;;  # must behave as machines
         endser) continue ;;                                     # a regex made at the prompt: no host file

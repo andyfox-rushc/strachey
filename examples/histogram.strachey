@@ -1,0 +1,46 @@
+-- M4: memories in the engine's block RAM. Eight histograms of 500 bins, one per instance;
+-- each tick adds a sample to its bin and keeps the largest count so far and where it is.
+--
+-- In M3 a memory became one register per word, a tree of muxes per read and a mux per word
+-- per write: here 500 registers and about 2500 nodes per histogram, more than an engine
+-- template holds. Since image 0.2 a read is one `mrd` node and a write one record in the root
+-- tuple, so each histogram's step is eight nodes, and the engine keeps the counts in the
+-- block RAM of the core the instance is placed on. The 4000 words are near the engine's
+-- limit: every core's copy of the state vector holds all registers and all memories, 4096
+-- words on the AC701 build.
+
+type Bin = Int[0..499]
+type Count = Int[0..65535]
+
+proc hist(x: Bin, add: Bool) -> (peak: Count, at: Bin) {
+  mem h: Count[500] = 0
+  reg best: Count = 0
+  reg where: Bin = 0
+  let c = sat<Count>(h[x] + 1)          -- the bin's count before this tick's write
+  write h[x] = c when add
+  let more = add and c > best
+  next best = if more then c else best
+  next where = if more then x else where
+  peak = best
+  at = where
+}
+
+system histogram(x0: Bin, x1: Bin, x2: Bin, x3: Bin, x4: Bin, x5: Bin, x6: Bin, x7: Bin, add: Bool)
+    -> (p0: Count, p1: Count, p2: Count, p3: Count, p4: Count, p5: Count, p6: Count, p7: Count) {
+  inst h0 = hist(x0, add)
+  inst h1 = hist(x1, add)
+  inst h2 = hist(x2, add)
+  inst h3 = hist(x3, add)
+  inst h4 = hist(x4, add)
+  inst h5 = hist(x5, add)
+  inst h6 = hist(x6, add)
+  inst h7 = hist(x7, add)
+  p0 = h0.peak
+  p1 = h1.peak
+  p2 = h2.peak
+  p3 = h3.peak
+  p4 = h4.peak
+  p5 = h5.peak
+  p6 = h6.peak
+  p7 = h7.peak
+}

@@ -38,7 +38,7 @@ static int have_engine;
 static u32 clk_hz;
 static const Image *im;
 static char cur[24];
-static u32 *core_of, *sbase, nstate;
+static u32 *core_of, *sbase, *mbase, nstate;
 static i64 *held;              // held value of each system input
 static u32 host_writes_at_load;
 static int have_outputs;       // a tick has run since load or reset
@@ -150,6 +150,7 @@ static void reset_state(void) {
     for (u32 u = 0; u < im->ninst; ++u) {
         const Proc *p = &im->procs[im->insts[u].proc];
         for (u32 r = 0; r < p->nreg; ++r) ew(A_STATE + sbase[u] + r, (u64)p->init[r]);
+        for (u32 w = 0; w < p->mem_words; ++w) ew(A_STATE + mbase[u] + w, (u64)p->mem_init[w]);
     }
     write_held_inputs();
     ew(R_TICK, 0);
@@ -167,10 +168,11 @@ static int load_slot(const Slot *s, int quiet) {
     if (!m) { printf_("%s: refused: %s\n", s->name, err); return 0; }
     core_of = arena_alloc(m->ninst * 4 + 4);
     sbase = arena_alloc(m->ninst * 4 + 4);
+    mbase = arena_alloc(m->ninst * 4 + 4);
     held = arena_alloc(m->ninputs * 8 + 8);
-    if (!core_of || !sbase || !held) { printf_("%s: refused: too large for the monitor's memory\n", s->name); return 0; }
+    if (!core_of || !sbase || !mbase || !held) { printf_("%s: refused: too large for the monitor's memory\n", s->name); return 0; }
     u64 t0 = cycles();
-    err = engine_load(&E, m, core_of, sbase, &nstate);
+    err = engine_load(&E, m, core_of, sbase, mbase, &nstate);
     u64 t1 = cycles();
     if (err) { printf_("%s: does not fit this engine: %s\n", s->name, err); return 0; }
     im = m;
@@ -180,9 +182,13 @@ static int load_slot(const Slot *s, int quiet) {
     host_writes_at_load = HOST_WRITES;
     if (!quiet) {
         u32 nreg = nstate - im->ninputs;
-        printf_("%s: system %s, %d process%s, %d input%s, %d output%s, %d register%s\n", cur, im->system,
+        u32 nmw = 0;
+        for (u32 u = 0; u < im->ninst; ++u) nmw += im->procs[im->insts[u].proc].mem_words;
+        printf_("%s: system %s, %d process%s, %d input%s, %d output%s, %d register%s", cur, im->system,
                 im->ninst, im->ninst == 1 ? "" : "es", im->ninputs, im->ninputs == 1 ? "" : "s",
                 im->nout, im->nout == 1 ? "" : "s", nreg, nreg == 1 ? "" : "s");
+        if (nmw) printf_(", %d memory word%s", nmw, nmw == 1 ? "" : "s");
+        puts_("\n");
         printf_("  checked and placed on %U core%s in %U us:", E.ncores, E.ncores == 1 ? "" : "s",
                 (t1 - t0) * 1000000 / clk_hz);
         for (u32 c = 0; c < E.ncores; ++c) {
@@ -703,6 +709,8 @@ static void cmd_lattice(const Args *a) {
 static void cmd_sym(const Args *a) {
     if (!need_args(a, 0, 3, "sym [TICKS] [state]  |  sym check [state]")) return;
     if (!ensure_loaded()) return;
+    for (u32 i = 0; i < im->nproc; ++i)
+        if (im->procs[i].nmem) { puts_("sym: designs with memories are not supported yet\n"); return; }
     u64 ticks = 1;
     int symstate = 0, check = 0;
     for (int i = 1; i < a->n; ++i) {

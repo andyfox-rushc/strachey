@@ -6,6 +6,7 @@ module
 
 public import Mathlib.Logic.Function.Basic
 public import Mathlib.Data.List.Basic
+public import Strachey.Sti
 
 /-!
 # Memories (M3): `mem` is a register of function type
@@ -16,10 +17,15 @@ the register: the function updated at the address. Reads see the register, so th
 contents before this tick's writes. Several writes in one tick apply in statement order, so
 the later one wins.
 
-The tools (cpp/src/front.cpp) carry a memory as one register per word. A read is a balanced
-tree of muxes comparing the address with midpoints (`readTree`), and a write sets each word's
-next value to `if en ∧ a = k then v else (its previous next value)` (`writeWords`). These
-theorems show that the two descriptions agree.
+In M3 the tools carried a memory as one register per word. A read was a balanced tree of
+muxes comparing the address with midpoints (`readTree`), and a write set each word's next value
+to `if en ∧ a = k then v else (its previous next value)` (`writeWords`). The first theorems show
+that this desugaring agrees with the function-update semantics.
+
+Since M4 the image carries memories directly (spec §6.6): an instance's memory area is an
+array, a read is `mrd` (the array's word), and the tick's writes are applied in order by
+`Sti.writeMem`, which is how the engine writes its block RAM. `writeMem_eq` shows that this is
+the same function-update semantics, so the image-level memory and M3's desugaring agree.
 -/
 
 @[expose] public section
@@ -97,6 +103,38 @@ theorem read_before_write (w : ℕ → V) (a b lo hi : ℕ) (v : V) (h1 : lo ≤
   refine ⟨readTree_eq w b lo hi h1 h2, ?_⟩
   rw [readTree_eq _ b lo hi h1 h2, writeWords_eq]
   rfl
+
+/-! ### The image-level memory (M4) -/
+
+/-- One in-bounds array write is a function update of the array's words. -/
+theorem getD_setIfInBounds (m : Array Int) (a : ℕ) (v : Int) (ha : a < m.size) (i : ℕ) :
+    (m.setIfInBounds a v).getD i 0 = Function.update (fun k => m.getD k 0) a v i := by
+  by_cases h : a = i
+  · subst h; simp [Array.getD, Array.size_setIfInBounds, ha, Function.update]
+  · rw [Function.update_of_ne (Ne.symm h)]
+    simp only [Array.getD, Array.size_setIfInBounds]
+    split <;> simp_all
+
+/-- **The engine's memory writes are the function-update semantics.** Applying a tick's
+writes to the memory area in order (`Sti.writeMem`) gives, word by word, `updates`: when every
+write stays inside the area (the loaders check this), the later of two writes to one word wins
+and the reads, made before, see the old contents. -/
+theorem writeMem_eq (ws : List (Bool × ℕ × Int)) (m : Array Int) (h : ∀ w ∈ ws, w.2.1 < m.size)
+    (i : ℕ) : (Sti.writeMem ws m).getD i 0 = updates ws (fun k => m.getD k 0) i := by
+  induction ws generalizing m with
+  | nil => rfl
+  | cons w ws ih =>
+    simp only [Sti.writeMem, updates, List.foldl_cons] at ih ⊢
+    by_cases hw : w.1 = true
+    · simp only [hw, ↓reduceIte]
+      have hs : (m.setIfInBounds w.2.1 w.2.2).size = m.size := Array.size_setIfInBounds
+      rw [ih _ (fun x hx => hs ▸ h x (List.mem_cons_of_mem _ hx))]
+      have hf : (fun k => (m.setIfInBounds w.2.1 w.2.2).getD k 0) =
+          Function.update (fun k => m.getD k 0) w.2.1 w.2.2 :=
+        funext (getD_setIfInBounds m _ _ (h w (List.mem_cons_self ..)))
+      rw [hf]
+    · simp only [hw, Bool.false_eq_true, ↓reduceIte]
+      exact ih m (fun x hx => h x (List.mem_cons_of_mem _ hx))
 
 end Strachey.Mem
 

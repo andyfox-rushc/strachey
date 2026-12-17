@@ -107,6 +107,24 @@ Design parse(const std::string& text) {
                     for (std::size_t a = 4; a < l.size(); ++a) n.args.push_back(ref(l[a]));
                     p.add(n);
                 }
+            } else if (l[0] == "mem") {   // mem NAME TYPE SIZE init...
+                ctx(l.size() >= 4);
+                Mem m;
+                m.name = l[1];
+                m.type = Type::parse(l[2]);
+                const std::size_t n = static_cast<std::size_t>(std::stoll(l[3]));
+                ctx(l.size() == 4 + n && n >= 1);
+                for (std::size_t k = 0; k < n; ++k) m.init.push_back(std::stoll(l[4 + k]));
+                p.mems.push_back(std::move(m));
+            } else if (l[0] == "write") {   // write NAME %en %addr %val
+                ctx(l.size() == 5);
+                Write w;
+                w.mem = -1;
+                for (std::size_t k = 0; k < p.mems.size(); ++k)
+                    if (p.mems[k].name == l[1]) w.mem = static_cast<int>(k);
+                need(w.mem >= 0, p.name + ": write to unknown memory " + l[1]);
+                w.en = ref(l[2]); w.addr = ref(l[3]); w.val = ref(l[4]);
+                p.writes.push_back(w);
             } else if (l[0] == "next") {
                 ctx(l.size() == 3);
                 p.next[ref(l[1])] = ref(l[2]);
@@ -166,6 +184,11 @@ std::string write(const Design& d) {
     o << "strachey 1\n";
     for (auto& p : d.procs) {
         o << "proc " << p.name << "\n";
+        for (auto& m : p.mems) {
+            o << "  mem " << m.name << " " << m.type.token() << " " << m.init.size();
+            for (i64 v : m.init) o << " " << v;
+            o << "\n";
+        }
         for (std::size_t i = 0; i < p.nodes.size(); ++i) {
             auto& n = p.nodes[i];
             o << "  %" << i << " = ";
@@ -185,6 +208,8 @@ std::string write(const Design& d) {
         for (auto& [name, e] : p.outs) o << "  out " << name << " %" << e << "\n";
         for (auto& [name, e] : p.asserts) o << "  assert " << name << " %" << e << "\n";
         for (int e : p.assumes) o << "  assume %" << e << "\n";
+        for (auto& w : p.writes)
+            o << "  write " << p.mems[w.mem].name << " %" << w.en << " %" << w.addr << " %" << w.val << "\n";
         o << "end\n";
     }
     const System& s = d.system;
@@ -218,11 +243,13 @@ Proc prune(const Proc& p) {
     for (auto& [_, e] : p.outs) mark(e);
     for (auto& [_, e] : p.asserts) mark(e);
     for (int e : p.assumes) mark(e);
+    for (auto& w : p.writes) { mark(w.en); mark(w.addr); mark(w.val); }
     for (int i = static_cast<int>(p.nodes.size()) - 1; i >= 0; --i)
         if (live[i])
             for (int a : p.nodes[i].args) live[a] = true;
     Proc q;
     q.name = p.name;
+    q.mems = p.mems;
     std::vector<int> map(p.nodes.size(), -1);
     for (std::size_t i = 0; i < p.nodes.size(); ++i) {
         if (!live[i]) continue;
@@ -236,6 +263,10 @@ Proc prune(const Proc& p) {
     for (auto& [nm, e] : p.outs) q.outs.emplace_back(nm, map[e]);
     for (auto& [nm, e] : p.asserts) q.asserts.emplace_back(nm, map[e]);
     for (int e : p.assumes) q.assumes.push_back(map[e]);
+    for (auto w : p.writes) {
+        w.en = map[w.en]; w.addr = map[w.addr]; w.val = map[w.val];
+        q.writes.push_back(w);
+    }
     return q;
 }
 
@@ -258,6 +289,32 @@ void validate(const Design& d) {
                 need(nd.type.contains(nd.value), p.name + " %" + std::to_string(i) + ": value outside its type (W5)");
         }
         auto in_range = [&](int e) { return e >= 0 && e < n; };
+        // memories: a read's memory exists and its address stays inside it (range inference
+        // makes this static); a write's enable is Bool and its value fits the word type
+        auto fits_mem = [&](int m, int a, const std::string& what) {
+            need(m >= 0 && m < static_cast<int>(p.mems.size()), p.name + ": " + what + " names no memory");
+            need(in_range(a), p.name + ": " + what + ": bad address node");
+            const Type& at = p.nodes[a].type;
+            need(at.kind == Kind::Int && at.lo >= 0 && at.hi < static_cast<i64>(p.mems[m].init.size()),
+                 p.name + ": " + what + ": address " + at.token() + " may lie outside " + p.mems[m].name);
+        };
+        for (auto& m : p.mems)
+            for (i64 v : m.init) need(m.type.contains(v), p.name + ": mem " + m.name + ": initial value outside its type");
+        for (int i = 0; i < n; ++i) {
+            auto& nd = p.nodes[i];
+            if (nd.kind != NodeKind::Op || nd.op != Op::MRd) continue;
+            need(p.nodes[nd.args[0]].kind == NodeKind::Const, p.name + " %" + std::to_string(i) + ": mrd needs a constant memory");
+            const int m = static_cast<int>(p.nodes[nd.args[0]].value);
+            fits_mem(m, nd.args[1], "mrd %" + std::to_string(i));
+            need(nd.type == p.mems[m].type, p.name + " %" + std::to_string(i) + ": mrd type differs from the memory's");
+        }
+        for (auto& w : p.writes) {
+            fits_mem(w.mem, w.addr, "write " + (w.mem >= 0 && w.mem < static_cast<int>(p.mems.size()) ? p.mems[w.mem].name : "?"));
+            need(in_range(w.en) && p.nodes[w.en].type.kind == Kind::Bool, p.name + ": write enable is not Bool");
+            need(in_range(w.val) && p.mems[w.mem].type.contains(p.nodes[w.val].type.lo) &&
+                     p.mems[w.mem].type.contains(p.nodes[w.val].type.hi),
+                 p.name + ": written value does not fit memory " + p.mems[w.mem].name);
+        }
         for (auto& [r, e] : p.next)
             need(in_range(r) && in_range(e) && p.nodes[r].kind == NodeKind::Reg, p.name + ": bad next");
         for (auto& [_, e] : p.outs) need(in_range(e), p.name + ": bad out");

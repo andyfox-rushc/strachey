@@ -20,12 +20,12 @@ namespace strachey {
 namespace reg {
 constexpr u32 region(u32 r) { return r << 22; }
 constexpr u32 kMagic = 0, kNcores = 1, kWidths = 2, kWidths2 = 3;
-constexpr u32 kTicks = 8, kLanes = 9, kSeed = 10, kNstate = 11, kNin = 12, kNout = 13;
+constexpr u32 kTicks = 8, kLanes = 9, kSeed = 10, kNstate = 11, kNin = 12, kNout = 13, kNmem = 14;
 constexpr u32 kCtrl = 16, kStatus = 17, kChecksum = 18, kFailTick = 19, kFailLane = 20, kFailInfo = 21,
               kFailValue = 22, kCycles = 23, kReductions = 24;
 constexpr u32 kCode = region(1), kRoot = region(2), kTdesc = region(3), kType = region(4), kJob = region(5),
               kInit = region(6), kOwn = region(7), kOutt = region(8), kInput = region(9);
-constexpr u64 kMagicValue = 0x5354524500000002ull;   // "STRE", engine interface 0.2
+constexpr u64 kMagicValue = 0x5354524500000003ull;   // "STRE", engine interface 0.3
 }  // namespace reg
 
 // ------------------------------------------------------------------ serial transport
@@ -245,7 +245,19 @@ void Device::load(const Image& im) {
         o += p.out_names.size();
     }
     nstate_ = s;
-    fits(s, E.state_bits, "state words");
+    // ---- memory areas, after all the registers (the commit between ticks copies registers
+    // only; the owner core keeps its instances' memories in its own copy of the state)
+    std::vector<u64> mbase(N);
+    for (u32 u = 0; u < N; ++u) {
+        const ProcRec& p = im.procs[im.insts[u].proc];
+        mbase[u] = s;
+        for (std::size_t w = 0; w < p.mem_init.size(); ++w) {
+            t_.write(reg::kInit + static_cast<u32>(s + w), static_cast<u64>(p.mem_init[w]));
+            t_.write(reg::kOwn + static_cast<u32>(s + w), core_of[u]);
+        }
+        s += p.mem_init.size();
+    }
+    fits(s, E.state_bits, "state words (registers and memories)");
     fits(o, E.out_bits, "output slots");
     for (u32 k = 0; k < nin; ++k) {
         const Type& ty = im.types[im.input_types[k]];
@@ -270,7 +282,8 @@ void Device::load(const Image& im) {
             fits(R + I, E.arg_bits, "arguments of " + p.name);
             job.push_back(u64(p.step) | (R << 16) | (I << 32) | (O << 48));
             job.push_back(sbase[u] | (obase[u] << 24) | (A << 48));
-            job.push_back(u);
+            fits(p.writes, 10, "memory writes of " + p.name);
+            job.push_back(u | (mbase[u] << 16) | (u64(p.writes) << 40));
             for (u64 r = 0; r < R; ++r) job.push_back(sbase[u] + r);
             for (const SourceRec& src : ir.inputs) job.push_back(src.kind == 0 ? src.a : sbase[src.a] + src.b);
             ++count;
@@ -283,6 +296,7 @@ void Device::load(const Image& im) {
     }
     placement_ = pl.str();
     t_.write(reg::kNstate, nstate_);
+    t_.write(reg::kNmem, s - nstate_);
     t_.write(reg::kNin, nin);
     t_.write(reg::kNout, im.outputs.size());
     t_.flush();

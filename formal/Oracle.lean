@@ -186,6 +186,18 @@ def image : P Image := do
       let inputNames ← many str
       let inputTypes ← many u32
       im := { im with inputNames, inputTypes, outputs := ← many output }
+    else if tag == tag4 "MEMS" then   -- image 0.2: memories (after PROC)
+      let n ← u32
+      if n != im.procs.size then throw "MEMS does not match PROC"
+      let mut procs := im.procs
+      for i in [0:n] do
+        let _names ← many str
+        let _types ← many u32
+        let _sizes ← many u32
+        let mem ← many i64
+        let nwrite ← u32
+        procs := procs.modify i fun p => { p with mem, nwrite }
+      im := { im with procs }
     p := (start + n + 7) / 8 * 8
   return im
 

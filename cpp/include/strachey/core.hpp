@@ -52,6 +52,7 @@ enum class Op : std::uint8_t {
     MAdd, MSub, MMul, Narrow,              // binary
     Neg, Abs, Not, Val, MNeg, Wrap, Sat,   // unary
     Mux,                                   // ternary
+    MRd,                                   // memory read (M4): mrd(memory, address), see below
     Count
 };
 
@@ -74,6 +75,11 @@ struct NarrowFailure {
     i64 value;
 };
 
+// mrd (memories, spec §6.6) is the one operator that is not a function of its operands: it
+// reads word x + y of the instance's memory area, as the memory stood at the start of the tick.
+// Its first operand is a memory's offset in that area, its second the address. Executors
+// evaluate it themselves; apply() refuses it.
+//
 // Value of `op` with result type `t` on operands x, y, z (unused operands ignored).
 // A failing narrow obligation (guard true, value out of range) throws NarrowFailure.
 inline i64 apply(Op op, const Type& t, i64 x, i64 y, i64 z) {
@@ -111,6 +117,7 @@ inline i64 apply(Op op, const Type& t, i64 x, i64 y, i64 z) {
     case Op::Wrap: return t.kind == Kind::Mod ? fmod(x, m) : lo + fmod(x - lo, hi - lo + 1);
     case Op::Sat: return x < lo ? lo : x > hi ? hi : x;
     case Op::Mux: return x ? y : z;
+    case Op::MRd: throw Error("mrd reads the instance's memory: it has no value from its operands alone");
     case Op::Count: break;
     }
     throw Error("bad operator");

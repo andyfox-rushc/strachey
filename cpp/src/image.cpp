@@ -59,6 +59,15 @@ Image compile(const sg::Design& d) {
             pr.in_names.push_back(n.name);
             pr.in_types.push_back(im.intern(n.type));
         }
+        std::vector<u64> mem_off;   // a memory's offset in the area, as an INT atom
+        for (std::size_t k = 0; k < p.mems.size(); ++k) {
+            const sg::Mem& m = p.mems[k];
+            mem_off.push_back(atom::integer(pr.mem_words()));
+            pr.mem_names.push_back(m.name);
+            pr.mem_types.push_back(im.intern(m.type));
+            pr.mem_sizes.push_back(static_cast<u32>(m.init.size()));
+            pr.mem_init.insert(pr.mem_init.end(), m.init.begin(), m.init.end());
+        }
         for (std::size_t i = 0; i < p.nodes.size(); ++i) {
             const sg::Node& n = p.nodes[i];
             if (n.kind == NodeKind::Const) {
@@ -67,6 +76,7 @@ Image compile(const sg::Design& d) {
                 TNode tn;
                 tn.atoms.push_back(atom::pri(n.op, im.intern(n.type)));
                 for (int a : n.args) tn.atoms.push_back(at[a]);
+                if (n.op == Op::MRd) tn.atoms[1] = mem_off.at(static_cast<std::size_t>(p.nodes[n.args[0]].value));
                 at[i] = atom::make(Tag::Loc, tp.locals.size());
                 tp.locals.push_back(std::move(tn));
                 if (n.op == Op::Narrow) obligations.push_back(at[i]);
@@ -85,6 +95,13 @@ Image compile(const sg::Design& d) {
         }
         for (u64 o : obligations) root.atoms.push_back(o);
         pr.obligations = static_cast<u32>(obligations.size());
+        for (const sg::Write& w : p.writes) {
+            root.atoms.push_back(at[w.en]);
+            root.atoms.push_back(mem_off.at(static_cast<std::size_t>(w.mem)));
+            root.atoms.push_back(at[w.addr]);
+            root.atoms.push_back(at[w.val]);
+        }
+        pr.writes = static_cast<u32>(p.writes.size());
         root.atoms.insert(root.atoms.begin(), atom::make(Tag::Con, root.atoms.size()));
         tp.root = static_cast<u32>(tp.locals.size());
         tp.locals.push_back(std::move(root));
@@ -172,11 +189,70 @@ void verify(const Image& im) {
         need(p.step < im.templates.size(), p.name + ": bad template");
         const Template& tp = im.templates[p.step];
         need(tp.arity == p.reg_names.size() + p.in_names.size(), p.name + ": arity mismatch");
-        need(atom::payload(tp.locals[tp.root].atoms[0]) ==
-                 p.reg_names.size() + p.out_names.size() + p.assert_names.size() + p.obligations,
-             p.name + ": root tuple size mismatch");
+        need(atom::payload(tp.locals[tp.root].atoms[0]) == p.root_size(), p.name + ": root tuple size mismatch");
         for (std::size_t r = 0; r < p.init.size(); ++r)
             need(p.reg_types[r] < T && im.types[p.reg_types[r]].contains(p.init[r]), p.name + ": bad initial value");
+        // memories: every read and write stays inside the memory it names. The engines do not
+        // check addresses at run time, so this load-time check is what keeps an instance inside
+        // its own memory area.
+        need(p.mem_types.size() == p.mem_names.size() && p.mem_sizes.size() == p.mem_names.size(),
+             p.name + ": memory table sizes differ");
+        u64 words = 0;
+        for (std::size_t k = 0; k < p.mem_sizes.size(); ++k) {
+            need(p.mem_types[k] < T && p.mem_sizes[k] >= 1, p.name + ": bad memory " + p.mem_names[k]);
+            words += p.mem_sizes[k];
+        }
+        need(words == p.mem_init.size(), p.name + ": memory initial values");
+        for (std::size_t k = 0, w = 0; k < p.mem_sizes.size(); ++k)
+            for (u32 i = 0; i < p.mem_sizes[k]; ++i, ++w)
+                need(im.types[p.mem_types[k]].contains(p.mem_init[w]), p.name + ": memory initial value outside its type");
+        auto range = [&](u64 a, const std::vector<u64>& lty) -> std::pair<i64, i64> {   // an operand's value range
+            switch (atom::tag(a)) {
+            case Tag::Int: return {atom::int_value(a), atom::int_value(a)};
+            case Tag::Arg: {
+                const u64 i = atom::payload(a);
+                const u32 t = i < p.reg_types.size() ? p.reg_types[i] : p.in_types.at(i - p.reg_types.size());
+                return {im.types.at(t).lo, im.types.at(t).hi};
+            }
+            case Tag::Loc: {
+                const u32 t = static_cast<u32>(lty.at(atom::payload(a)));
+                return {im.types.at(t).lo, im.types.at(t).hi};
+            }
+            default: return {1, 0};
+            }
+        };
+        auto memory_at = [&](u64 off, std::pair<i64, i64> addr, const std::string& what) -> u32 {   // memory index
+            need(atom::tag(off) == Tag::Int, p.name + ": " + what + ": the memory is not a constant");
+            const i64 o = atom::int_value(off);
+            for (std::size_t k = 0; k < p.mem_sizes.size(); ++k)
+                if (o == static_cast<i64>(p.mem_offset(k))) {
+                    need(addr.first >= 0 && addr.first <= addr.second && addr.second < static_cast<i64>(p.mem_sizes[k]),
+                         p.name + ": " + what + ": the address may lie outside " + p.mem_names[k]);
+                    return static_cast<u32>(k);
+                }
+            need(false, p.name + ": " + what + ": no memory at offset " + std::to_string(o));
+            return 0;
+        };
+        std::vector<u64> lty(tp.locals.size(), 0);   // each local's result type
+        for (std::size_t j = 0; j < tp.locals.size(); ++j) {
+            const TNode& n = tp.locals[j];
+            if (atom::tag(n.atoms[0]) != Tag::Pri) continue;
+            lty[j] = atom::pri_type(n.atoms[0]);
+            if (atom::pri_op(n.atoms[0]) != Op::MRd) continue;
+            const u32 k = memory_at(n.atoms[1], range(n.atoms[2], lty), "mrd @" + std::to_string(j));
+            need(atom::pri_type(n.atoms[0]) == p.mem_types[k], p.name + ": mrd @" + std::to_string(j) + ": type differs from the memory's");
+        }
+        const auto& ra = tp.locals[tp.root].atoms;
+        for (u32 w = 0; w < p.writes; ++w) {
+            const std::size_t b = ra.size() - 4 * static_cast<std::size_t>(p.writes - w);
+            const std::string what = "write " + std::to_string(w);
+            const u32 k = memory_at(ra[b + 1], range(ra[b + 2], lty), what);
+            const auto en = range(ra[b], lty), v = range(ra[b + 3], lty);
+            need(en.first >= 0 && en.second <= 1, p.name + ": " + what + ": the enable is not Bool");
+            const Type& mt = im.types[p.mem_types[k]];
+            need(v.first <= v.second && mt.contains(v.first) && mt.contains(v.second),
+                 p.name + ": " + what + ": the value may not fit " + p.mem_names[k]);
+        }
     }
     for (auto& ir : im.insts) {
         need(ir.proc < im.procs.size(), ir.name + ": bad proc");
@@ -237,8 +313,15 @@ struct Reader {
 
 constexpr u32 tag4(const char (&s)[5]) { return u32(u8(s[0])) | u32(u8(s[1])) << 8 | u32(u8(s[2])) << 16 | u32(u8(s[3])) << 24; }
 constexpr u32 kTYPE = tag4("TYPE"), kSCMB = tag4("SCMB"), kPROC = tag4("PROC"), kSYST = tag4("SYST"),
-              kIOPT = tag4("IOPT"), kPROV = tag4("PROV");
-constexpr u32 kMajor = 0, kMinor = 1;
+              kIOPT = tag4("IOPT"), kPROV = tag4("PROV"), kMEMS = tag4("MEMS");
+constexpr u32 kMajor = 0;
+// 0.2 adds memories (the MEMS section, mrd, writes in the root tuple). An image without
+// memories is written as 0.1, byte for byte as before.
+bool has_memories(const Image& im) {
+    for (auto& p : im.procs)
+        if (!p.mem_names.empty() || p.writes) return true;
+    return false;
+}
 
 }  // namespace
 
@@ -293,6 +376,16 @@ std::vector<u8> encode(const Image& im) {
         for (auto& o : im.outputs) { w.str(o.name); w.u32_(o.inst); w.u32_(o.out); }
         secs.emplace_back(kIOPT, std::move(w));
     }
+    if (has_memories(im)) {   // per process: its memories, their initial words, its write count
+        Writer w;
+        w.u32_(static_cast<u32>(im.procs.size()));
+        for (auto& p : im.procs) {
+            w.strs(p.mem_names); w.u32s(p.mem_types); w.u32s(p.mem_sizes);
+            w.u32_(static_cast<u32>(p.mem_init.size())); for (i64 v : p.mem_init) w.i64_(v);
+            w.u32_(p.writes);
+        }
+        secs.emplace_back(kMEMS, std::move(w));
+    }
     {
         Writer w;
         w.strs(im.provenance);
@@ -307,7 +400,8 @@ std::vector<u8> encode(const Image& im) {
     Writer h;
     h.b = {'S', 'T', 'I', 0};
     h.b.push_back(kMajor & 0xff); h.b.push_back(kMajor >> 8);
-    h.b.push_back(kMinor & 0xff); h.b.push_back(kMinor >> 8);
+    const u32 minor = has_memories(im) ? 2 : 1;
+    h.b.push_back(minor & 0xff); h.b.push_back(minor >> 8);
     h.u32_(0);                                       // flags
     h.u32_(static_cast<u32>(secs.size()));
     h.u32_(crc32(body.b.data(), body.b.size()));
@@ -380,6 +474,15 @@ Image decode(const std::vector<u8>& b) {
             for (u32 i = 0; i < c; ++i) { OutRec o; o.name = r.str(); o.inst = r.u32_(); o.out = r.u32_(); im.outputs.push_back(o); }
         } else if (tag == kPROV) {
             im.provenance = r.strs();
+        } else if (tag == kMEMS) {
+            u32 c = r.count();
+            if (c != im.procs.size()) throw Error("image: MEMS does not match PROC");
+            for (auto& p : im.procs) {
+                p.mem_names = r.strs(); p.mem_types = r.u32s(); p.mem_sizes = r.u32s();
+                u32 nw = r.count();
+                for (u32 k = 0; k < nw; ++k) p.mem_init.push_back(r.i64_());
+                p.writes = r.u32_();
+            }
         }   // unknown sections are skipped (forward compatibility)
         p = start + n;
         while (p % 8) ++p;
@@ -392,7 +495,7 @@ Image decode(const std::vector<u8>& b) {
 
 std::string dump(const Image& im) {
     std::ostringstream o;
-    o << "sti " << kMajor << "." << kMinor << "  system " << im.system << "\n";
+    o << "sti " << kMajor << "." << (has_memories(im) ? 2 : 1) << "  system " << im.system << "\n";
     o << "types\n";
     for (u32 i = 0; i < im.types.size(); ++i) o << "  t" << i << " " << im.types[i].token() << "\n";
     for (u32 t = 0; t < im.templates.size(); ++t) {
@@ -412,6 +515,13 @@ std::string dump(const Image& im) {
         for (std::size_t k = 0; k < p.out_names.size(); ++k) o << "  out " << p.out_names[k] << " t" << p.out_types[k] << "\n";
         for (auto& a : p.assert_names) o << "  assert " << a << "\n";
         o << "  obligations " << p.obligations << "\n";
+        for (std::size_t k = 0; k < p.mem_names.size(); ++k) {
+            o << "  mem " << p.mem_names[k] << " t" << p.mem_types[k] << " [" << p.mem_sizes[k] << "] at " << p.mem_offset(k)
+              << " init";
+            for (u32 i = 0; i < p.mem_sizes[k]; ++i) o << " " << p.mem_init[p.mem_offset(k) + i];
+            o << "\n";
+        }
+        if (p.writes) o << "  writes " << p.writes << "\n";
     }
     for (std::size_t k = 0; k < im.input_names.size(); ++k)
         o << "input " << im.input_names[k] << " t" << im.input_types[k] << "\n";

@@ -40,7 +40,9 @@ public:
     Core(const Image& im, const std::vector<Layout>& layouts) : im_(im), layouts_(layouts) {}
 
     // Instantiate template `t` with `args` and reduce its root tuple; results go to `out`.
-    void step(u32 t, const i64* args, i64* out, bool check, u64& reductions) {
+    // `mem` is the instance's memory area (read by mrd), as it was at the start of the tick.
+    void step(u32 t, const i64* args, const std::vector<i64>& mem, i64* out, bool check, u64& reductions) {
+        mem_ = &mem;
         const Template& tp = im_.templates[t];
         const Layout& L = layouts_[t];
         heap_.resize(L.words);
@@ -96,7 +98,8 @@ private:
                 x[k - 1] = atom::int_value(atom::tag(a) == Tag::Ptr ? heap_[atom::payload(a)] : a);
             }
             const Type& t = im_.types[atom::pri_type(head)];
-            i64 v = apply(op, t, x[0], x[1], x[2]);   // may throw NarrowFailure
+            i64 v = op == Op::MRd ? mem_->at(static_cast<std::size_t>(x[0] + x[1]))
+                                  : apply(op, t, x[0], x[1], x[2]);   // may throw NarrowFailure
             if (check && !t.contains(v)) {
                 std::ostringstream m;
                 m << "INTERNAL: " << op_name(op) << " produced " << v << " outside " << t.token();
@@ -112,6 +115,7 @@ private:
     const std::vector<Layout>& layouts_;
     std::vector<u64> heap_;
     std::vector<u32> stack_;
+    const std::vector<i64>* mem_ = nullptr;
 };
 
 }  // namespace
@@ -125,7 +129,7 @@ RunResult run(const Image& im, const RunOptions& opt) {
 
     // per instance: current state, argument and result buffers
     struct Inst {
-        std::vector<i64> state, args, res;
+        std::vector<i64> state, args, res, mem;   // mem: the instance's memory area
         const ProcRec* p;
     };
     std::vector<Inst> insts(N);
@@ -133,6 +137,7 @@ RunResult run(const Image& im, const RunOptions& opt) {
         insts[u].p = &im.procs[im.insts[u].proc];
         const Template& tp = im.templates[insts[u].p->step];
         insts[u].state = insts[u].p->init;
+        insts[u].mem = insts[u].p->mem_init;
         insts[u].args.resize(tp.arity);
         insts[u].res.resize(atom::payload(tp.locals[tp.root].atoms[0]));
     }
@@ -197,7 +202,7 @@ RunResult run(const Image& im, const RunOptions& opt) {
         if (++tick == opt.ticks) {   // next lane: an independent copy of the design
             tick = 0;
             ++lane;
-            for (auto& I : insts) I.state = I.p->init;
+            for (auto& I : insts) { I.state = I.p->init; I.mem = I.p->mem_init; }
         }
         draw();
     };
@@ -220,7 +225,7 @@ RunResult run(const Image& im, const RunOptions& opt) {
                     I.args[R + j] = s.kind == 0 ? sysin[s.a] : insts[s.a].state[s.b];   // registered link
                 }
                 try {
-                    core.step(I.p->step, I.args.data(), I.res.data(), opt.check_types, red);
+                    core.step(I.p->step, I.args.data(), I.mem, I.res.data(), opt.check_types, red);
                 } catch (const NarrowFailure& nf) {
                     record({t, l, u, "narrow obligation failed in " + ir.name + ": value " + std::to_string(nf.value)});
                     continue;
@@ -231,6 +236,10 @@ RunResult run(const Image& im, const RunOptions& opt) {
                 const std::size_t O = I.p->out_names.size();
                 for (std::size_t a = 0; a < I.p->assert_names.size(); ++a)
                     if (!I.res[R + O + a]) record({t, l, u, "assert " + ir.name + "." + I.p->assert_names[a] + " failed"});
+                // the memory writes, in order, now that every read of this tick has been made
+                // (an instance's memory is its own: no other instance reads it)
+                for (std::size_t w = I.res.size() - 4 * std::size_t(I.p->writes); w < I.res.size(); w += 4)
+                    if (I.res[w]) I.mem.at(static_cast<std::size_t>(I.res[w + 1] + I.res[w + 2])) = I.res[w + 3];
             }
             sync.arrive_and_wait();
         }

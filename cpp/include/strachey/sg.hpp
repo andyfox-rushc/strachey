@@ -26,8 +26,25 @@ struct Node {
     i64 value = 0;            // const value / reg initial value
 };
 
+// A memory of a process (M3, in the engine's block RAM since M4): `size` words of `type`.
+// A read is an `mrd` node whose first operand is a Const holding the memory's index here and
+// whose second is the address; a read sees the memory as it was at the start of the tick.
+struct Mem {
+    std::string name;
+    Type type;
+    std::vector<i64> init;     // one initial value per word
+};
+
+// A write, applied after the tick's reads, in the order of `writes` (the later one wins).
+struct Write {
+    int mem = 0;               // index into Proc::mems
+    int en = 0, addr = 0, val = 0;   // node ids: Bool enable, Int address, value
+};
+
 struct Proc {
     std::string name;
+    std::vector<Mem> mems;
+    std::vector<Write> writes;
     std::vector<Node> nodes;
     std::vector<int> inputs;                           // node ids, in order
     std::vector<int> regs;                             // node ids, in order
