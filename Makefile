@@ -17,7 +17,7 @@ SHELL := /bin/bash
 
 LAKE ?= $(HOME)/.elan/bin/lake
 
-check: formal proto m1 m2
+check: formal proto m1 m2 m3
 
 formal:
 	cd formal && $(LAKE) build 2>&1 | grep -E 'error|warning|Build completed'; test $${PIPESTATUS[0]} -eq 0
@@ -40,6 +40,9 @@ m1: cpp oracle verilator
 	tests/m1/run.sh
 	tests/m1/executors.sh
 
+m3: cpp
+	tests/m3/front.sh
+
 m2: cpp
 	$(MAKE) -s -C firmware
 	$(MAKE) -s -C platform/verilator build/uart_sim
@@ -52,4 +55,4 @@ gowin: cpp
 ac701:
 	$(MAKE) -C platform/ac701 bit
 
-.PHONY: check formal proto cpp oracle verilator m1 m2 gowin ac701
+.PHONY: m3 check formal proto cpp oracle verilator m1 m2 gowin ac701

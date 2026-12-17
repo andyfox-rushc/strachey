@@ -1,0 +1,1525 @@
+// The Strachey front end: lexer, parser (with machines, state tables and case) and
+// elaborator. A port of strachey-0.1/strachey/{syntax,elab,prims}.py; see front.hpp.
+#include "strachey/front.hpp"
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdlib>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <sstream>
+
+namespace strachey::front {
+namespace {
+
+[[noreturn]] void serr(int line, const std::string& msg) {
+    throw Error(line ? "line " + std::to_string(line) + ": " + msg : msg);
+}
+
+std::string repr(const std::string& s) {   // Python's repr of a str, for messages
+    if (s.find('\'') != std::string::npos && s.find('"') == std::string::npos) return "\"" + s + "\"";
+    return "'" + s + "'";
+}
+
+// ------------------------------------------------------------------- lexer --
+
+enum class TK { Int, Id, Kw, Sym, Eof };
+struct Tok {
+    TK kind;
+    std::string text;
+    int line;
+};
+
+const std::set<std::string> kKeywords = {
+    "type", "enum", "const", "fn", "proc", "system", "reg", "let", "in", "next", "inst",
+    "assert", "assume", "if", "then", "else", "and", "or", "xor", "not", "true", "false",
+    "wrap", "sat", "narrow"};
+
+bool is_alpha(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; }
+bool is_digit(char c) { return c >= '0' && c <= '9'; }
+
+std::vector<Tok> lex(const std::string& s) {
+    std::vector<Tok> toks;
+    std::size_t pos = 0;
+    int line = 1;
+    while (pos < s.size()) {
+        char c = s[pos];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            if (c == '\n') line++;
+            pos++;
+            continue;
+        }
+        if (c == '-' && pos + 1 < s.size() && s[pos + 1] == '-') {
+            while (pos < s.size() && s[pos] != '\n') pos++;
+            continue;
+        }
+        std::size_t st = pos;
+        if (is_digit(c)) {
+            while (pos < s.size() && is_digit(s[pos])) pos++;
+            toks.push_back({TK::Int, s.substr(st, pos - st), line});
+            continue;
+        }
+        if (is_alpha(c)) {
+            while (pos < s.size() && (is_alpha(s[pos]) || is_digit(s[pos]) || s[pos] == '\'')) pos++;
+            std::string t = s.substr(st, pos - st);
+            toks.push_back({kKeywords.count(t) ? TK::Kw : TK::Id, t, line});
+            continue;
+        }
+        static const char* two[] = {"..", "->", "==", "!=", "<=", ">="};
+        bool done = false;
+        for (const char* t : two)
+            if (s.compare(pos, 2, t) == 0) {
+                toks.push_back({TK::Sym, t, line});
+                pos += 2;
+                done = true;
+                break;
+            }
+        if (done) continue;
+        if (std::string("-+*/%^()[]{},:=<>.;").find(c) != std::string::npos) {
+            toks.push_back({TK::Sym, std::string(1, c), line});
+            pos++;
+            continue;
+        }
+        serr(line, "unexpected character " + repr(std::string(1, c)));
+    }
+    toks.push_back({TK::Eof, "", line});
+    return toks;
+}
+
+// --------------------------------------------------------------------- AST --
+
+struct Expr;
+struct TyAst;
+using E = std::shared_ptr<const Expr>;
+using T = std::shared_ptr<const TyAst>;
+
+enum class EK { Num, Bool, Var, Field, Bin, Un, If, Let, Call, Conv };
+
+struct Expr {
+    explicit Expr(EK kind) : k(kind) {}
+    EK k;
+    int line = 0;
+    i64 v = 0;              // Num, Bool
+    std::string name;       // Var, Field base, Let name, Call name
+    std::string field;      // Field
+    std::string op;         // Bin, Un, Conv kind
+    E a, b, c;              // operands: Bin l r; Un e; If c t e; Let e body; Conv e
+    std::vector<E> args;    // Call
+    T ty;                   // Conv
+};
+
+E mk(Expr x) { return std::make_shared<const Expr>(std::move(x)); }
+E num(i64 v, int line) { Expr x(EK::Num); x.v = v; x.line = line; return mk(x); }
+E boollit(bool v, int line) { Expr x(EK::Bool); x.v = v; x.line = line; return mk(x); }
+E var(const std::string& n, int line) { Expr x(EK::Var); x.name = n; x.line = line; return mk(x); }
+E field(const std::string& b, const std::string& f, int line) {
+    Expr x(EK::Field); x.name = b; x.field = f; x.line = line; return mk(x);
+}
+E bin(const std::string& op, E l, E r, int line) {
+    Expr x(EK::Bin); x.op = op; x.a = l; x.b = r; x.line = line; return mk(x);
+}
+E un(const std::string& op, E e, int line) { Expr x(EK::Un); x.op = op; x.a = e; x.line = line; return mk(x); }
+E ifx(E c, E t, E e, int line) { Expr x(EK::If); x.a = c; x.b = t; x.c = e; x.line = line; return mk(x); }
+
+enum class TyK { Name, Int, Mod };
+struct TyAst {
+    TyK k;
+    std::string name;
+    E lo, hi;   // Int; Mod uses lo for the modulus
+    int line = 0;
+};
+
+struct Port {
+    std::string name;
+    T ty;
+};
+
+template <class V>
+struct OMap {   // a Python dict: insertion order, and re-assignment keeps the position
+    std::vector<std::string> keys;
+    std::map<std::string, V> m;
+    void set(const std::string& k, V v) {
+        if (!m.count(k)) keys.push_back(k);
+        m[k] = std::move(v);
+    }
+    const V* get(const std::string& k) const {
+        auto it = m.find(k);
+        return it == m.end() ? nullptr : &it->second;
+    }
+    bool has(const std::string& k) const { return m.count(k) != 0; }
+};
+
+struct RegD { std::string name; T ty; E init; int line; };
+struct NamedE { std::string name; E e; int line; };
+struct InstD {
+    std::string name, proc;
+    std::vector<E> args;
+    OMap<E> kwargs;
+    int line;
+};
+
+struct ProcDecl {
+    std::string name;
+    std::vector<Port> inputs, outputs;
+    std::vector<RegD> regs;
+    std::vector<NamedE> lets, nexts, assigns, asserts;
+    std::vector<InstD> insts;
+    std::vector<std::pair<E, int>> assumes;
+    bool is_system = false;
+    int line = 0;
+};
+
+struct FnDecl {
+    std::string name;
+    std::vector<std::pair<std::string, T>> params;   // type may be null
+    T ret;
+    E body;
+    int line = 0;
+};
+
+struct Program {
+    OMap<T> types;
+    OMap<std::vector<std::string>> enums;
+    OMap<E> consts;
+    OMap<std::shared_ptr<FnDecl>> fns;
+    OMap<std::shared_ptr<ProcDecl>> procs;
+};
+
+// ------------------------------------------------------------ desugaring --
+
+E case_of(E scrut, const std::vector<std::pair<E, E>>& arms, int line) {
+    // nested ifs; the last arm is the fallback (its pattern is not tested)
+    if (arms.empty()) serr(line, "a case needs an arm");
+    E e = arms.back().second;
+    for (std::size_t i = arms.size() - 1; i-- > 0;) {
+        if (!arms[i].first) serr(line, "_ must be the last arm");
+        e = ifx(bin("==", scrut, arms[i].first, line), arms[i].second, e, line);
+    }
+    return e;
+}
+
+std::vector<E> values_of(const Program& prog, const T& ty, int line) {
+    if (ty->k == TyK::Name && ty->name == "Bool") return {boollit(false, line), boollit(true, line)};
+    if (ty->k == TyK::Name && prog.enums.has(ty->name)) {
+        std::vector<E> r;
+        for (auto& m : *prog.enums.get(ty->name)) r.push_back(field(ty->name, m, line));
+        return r;
+    }
+    if (ty->k == TyK::Name && prog.types.has(ty->name)) return values_of(prog, *prog.types.get(ty->name), line);
+    if (ty->k == TyK::Int && ty->lo->k == EK::Num && ty->hi->k == EK::Num && ty->hi->v - ty->lo->v < 64) {
+        std::vector<E> r;
+        for (i64 v = ty->lo->v; v <= ty->hi->v; ++v) r.push_back(num(v, line));
+        return r;
+    }
+    serr(line, "a state table's inputs must be Bool, an enum or a small Int[lo..hi]");
+}
+
+E subst_states(const E& e, const std::vector<std::string>& states, const std::string& ename) {
+    // in a machine body a bare state name stands for that state
+    auto is_state = [&](const std::string& n) {
+        for (auto& s : states)
+            if (s == n) return true;
+        return false;
+    };
+    auto f = [&](const E& x) { return subst_states(x, states, ename); };
+    switch (e->k) {
+    case EK::Var: return is_state(e->name) ? field(ename, e->name, e->line) : e;
+    case EK::Bin: return bin(e->op, f(e->a), f(e->b), e->line);
+    case EK::Un: return un(e->op, f(e->a), e->line);
+    case EK::If: return ifx(f(e->a), f(e->b), f(e->c), e->line);
+    case EK::Let: {
+        Expr x = *e;
+        x.a = f(e->a);
+        if (!is_state(e->name)) x.b = f(e->b);
+        return mk(x);
+    }
+    case EK::Call: {
+        Expr x = *e;
+        for (auto& a : x.args) a = f(a);
+        return mk(x);
+    }
+    case EK::Conv: {
+        Expr x = *e;
+        x.a = f(e->a);
+        return mk(x);
+    }
+    default: return e;
+    }
+}
+
+// ------------------------------------------------------------------ parser --
+
+class Parser {
+public:
+    explicit Parser(const std::string& src) : toks_(lex(src)) {}
+
+    Program program() {
+        Program p;
+        while (t().kind != TK::Eof) {
+            int line = t().line;
+            if (opt("type")) {
+                std::string n = ident(); eat("="); p.types.set(n, type());
+            } else if (opt("enum")) {
+                std::string n = ident(); eat("{");
+                std::vector<std::string> ms{ident()};
+                while (opt(",")) ms.push_back(ident());
+                eat("}");
+                p.enums.set(n, ms);
+            } else if (opt("const")) {
+                std::string n = ident(); eat("="); p.consts.set(n, expr());
+            } else if (opt("fn")) {
+                auto f = std::make_shared<FnDecl>();
+                f->name = ident(); f->line = line;
+                eat("(");
+                if (!at(")"))
+                    while (true) {
+                        std::string pn = ident();
+                        T pt = opt(":") ? type() : nullptr;
+                        f->params.emplace_back(pn, pt);
+                        if (!opt(",")) break;
+                    }
+                eat(")");
+                if (opt("->")) f->ret = type();
+                eat("=");
+                f->body = expr();
+                p.fns.set(f->name, f);
+            } else if (at("proc") || at("system")) {
+                auto d = proc();
+                p.procs.set(d->name, d);
+            } else if (t().kind == TK::Id && t().text == "machine") {
+                auto d = machine(p);
+                p.procs.set(d->name, d);
+            } else {
+                err("expected a declaration");
+            }
+            opt(";");
+        }
+        return p;
+    }
+
+private:
+    std::vector<Tok> toks_;
+    std::size_t i_ = 0;
+
+    const Tok& t() const { return toks_[i_]; }
+    const Tok& peek(int k = 1) const { return toks_[std::min(i_ + k, toks_.size() - 1)]; }
+    [[noreturn]] void err(const std::string& msg) const {
+        serr(t().line, msg + " (at " + repr(t().text) + ")");
+    }
+    bool at(const std::string& s) const { return t().text == s && (t().kind == TK::Kw || t().kind == TK::Sym); }
+    void eat(const std::string& s) {
+        if (!at(s)) err("expected " + repr(s));
+        i_++;
+    }
+    bool opt(const std::string& s) {
+        if (at(s)) { i_++; return true; }
+        return false;
+    }
+    std::string ident() {
+        if (t().kind != TK::Id) err("expected identifier");
+        return toks_[i_++].text;
+    }
+    bool at_id(const std::string& s) const { return t().kind == TK::Id && t().text == s; }
+
+    std::vector<Port> ports() {
+        eat("(");
+        std::vector<Port> ps;
+        if (!at(")"))
+            while (true) {
+                std::string n = ident(); eat(":");
+                ps.push_back({n, type()});
+                if (!opt(",")) break;
+            }
+        eat(")");
+        return ps;
+    }
+
+    std::shared_ptr<ProcDecl> proc() {
+        auto d = std::make_shared<ProcDecl>();
+        d->is_system = t().text == "system";
+        d->line = t().line;
+        i_++;
+        d->name = ident();
+        d->inputs = ports();
+        eat("->");
+        d->outputs = ports();
+        eat("{");
+        while (!opt("}")) proc_stmt(*d);
+        return d;
+    }
+
+    void proc_stmt(ProcDecl& d) {
+        int line = t().line;
+        if (opt("reg")) {
+            std::string n = ident(); eat(":"); T ty = type(); eat("=");
+            d.regs.push_back({n, ty, expr(), line});
+        } else if (opt("let")) {
+            std::string n = ident(); eat("=");
+            d.lets.push_back({n, expr(), line});
+        } else if (opt("next")) {
+            std::string n = ident(); eat("=");
+            d.nexts.push_back({n, expr(), line});
+        } else if (opt("inst")) {
+            InstD in;
+            in.name = ident(); eat("="); in.proc = ident(); in.line = line;
+            call_args(in.args, in.kwargs);
+            d.insts.push_back(std::move(in));
+        } else if (opt("assert")) {
+            std::string n = ident(); eat(":");
+            d.asserts.push_back({n, expr(), line});
+        } else if (opt("assume")) {
+            d.assumes.emplace_back(expr(), line);
+        } else if (t().kind == TK::Id) {
+            std::string n = ident(); eat("=");
+            d.assigns.push_back({n, expr(), line});
+        } else {
+            err("expected a process statement");
+        }
+        opt(";");
+    }
+
+    struct Trans { std::string src, dst; E cond; int line; };
+
+    std::shared_ptr<ProcDecl> machine(Program& prog) {
+        int line = t().line;
+        i_++;
+        auto d = std::make_shared<ProcDecl>();
+        d->name = ident();
+        d->line = line;
+        d->inputs = ports();
+        eat("->");
+        d->outputs = ports();
+        eat("{");
+        if (!at_id("state")) err("a machine starts with its states: state S0, S1, ...");
+        i_++;
+        std::vector<std::string> states{ident()};
+        while (opt(",")) states.push_back(ident());
+        opt(";");
+        std::set<std::string> uniq(states.begin(), states.end());
+        if (uniq.size() != states.size()) serr(line, "a state is named twice");
+        std::string ename = d->name + "_state";
+        if (prog.enums.has(ename)) serr(line, ename + " is already declared");
+        prog.enums.set(ename, states);
+        std::vector<Trans> trans;
+        E table;
+        while (!opt("}")) {
+            int tl = t().line;
+            if (at_id("table") && peek().text != "=") {
+                if (table) err("a machine has one state table");
+                table = state_table(prog, d->inputs, states, ename, tl);
+            } else if (t().kind == TK::Id && peek().text == "->") {
+                std::string src = ident();
+                eat("->");
+                std::string dst = ident();
+                E cond;
+                if (at_id("when")) {
+                    i_++;
+                    cond = expr();
+                }
+                for (auto& x : {src, dst})
+                    if (x != "_" && !uniq.count(x)) serr(tl, x + " is not a state of " + d->name);
+                if (dst == "_") serr(tl, "a transition goes to a state, not _");
+                trans.push_back({src, dst, cond, tl});
+                opt(";");
+            } else {
+                proc_stmt(*d);
+            }
+        }
+        if (table && !trans.empty()) serr(line, "a machine has transitions or a state table, not both");
+        auto sub = [&](const E& e) { return subst_states(e, states, ename); };
+        auto st = [&](const std::string& n) { return field(ename, n, line); };
+        E cur = var("state", line);
+        E nxt;
+        if (table) {
+            nxt = table;
+        } else {
+            std::vector<std::pair<E, E>> arms;
+            for (auto& sname : states) {
+                E e = st(sname);
+                std::vector<const Trans*> ts;
+                for (auto& tr : trans)
+                    if (tr.src == sname || tr.src == "_") ts.push_back(&tr);
+                for (auto it = ts.rbegin(); it != ts.rend(); ++it)
+                    e = (*it)->cond ? ifx(sub((*it)->cond), st((*it)->dst), e, (*it)->line) : st((*it)->dst);
+                arms.emplace_back(st(sname), e);
+            }
+            nxt = case_of(cur, arms, line);
+        }
+        auto tyname = std::make_shared<TyAst>(TyAst{TyK::Name, ename, nullptr, nullptr, line});
+        d->regs.insert(d->regs.begin(), RegD{"state", tyname, st(states[0]), line});
+        d->nexts.push_back({"state", sub(nxt), line});
+        for (auto* v : {&d->lets, &d->assigns, &d->nexts, &d->asserts})
+            for (auto& x : *v) x.e = sub(x.e);
+        for (auto& a : d->assumes) a.first = sub(a.first);
+        return d;
+    }
+
+    E state_table(const Program& prog, const std::vector<Port>& ins, const std::vector<std::string>& states,
+                  const std::string& ename, int line) {
+        // table x { ... } or table (x, y) { ... }: columns in mixed radix, the first input fastest
+        i_++;
+        std::vector<std::string> names;
+        if (opt("(")) {
+            names.push_back(ident());
+            while (opt(",")) names.push_back(ident());
+            eat(")");
+        } else {
+            names.push_back(ident());
+        }
+        std::vector<std::vector<E>> doms;
+        for (auto& n : names) {
+            const Port* p = nullptr;
+            for (auto& q : ins)
+                if (q.name == n) p = &q;   // the last port of that name, as a dict would keep
+            if (!p) serr(line, n + " is not an input");
+            doms.push_back(values_of(prog, p->ty, line));
+        }
+        std::size_t cols = 1;
+        for (auto& dv : doms) cols *= dv.size();
+        eat("{");
+        auto is_state = [&](const std::string& x) {
+            for (auto& s : states)
+                if (s == x) return true;
+            return false;
+        };
+        std::map<std::string, std::vector<std::string>> rows;
+        while (!opt("}")) {
+            int rl = t().line;
+            std::string src = ident();
+            if (!is_state(src)) serr(rl, src + " is not a state");
+            if (rows.count(src)) serr(rl, src + " has two rows");
+            eat(":");
+            std::vector<std::string> row{ident()};
+            while (opt(",")) row.push_back(ident());
+            opt(";");
+            if (row.size() != cols)
+                serr(rl, "row " + src + " has " + std::to_string(row.size()) + " entries; the inputs have " +
+                             std::to_string(cols) + " combinations");
+            for (auto& x : row)
+                if (!is_state(x)) serr(rl, x + " is not a state");
+            rows[src] = row;
+        }
+        std::string missing;
+        for (auto& x : states)
+            if (!rows.count(x)) missing += (missing.empty() ? "" : ", ") + x;
+        if (!missing.empty()) serr(line, "the table has no row for " + missing);
+        auto st = [&](const std::string& n) { return field(ename, n, line); };
+        std::vector<std::size_t> radix{1};
+        for (std::size_t k = 0; k + 1 < doms.size(); ++k) radix.push_back(radix.back() * doms[k].size());
+        std::function<E(const std::vector<std::string>&, int, std::size_t)> sel =
+            [&](const std::vector<std::string>& row, int k, std::size_t idx) -> E {
+            if (k < 0) return st(row[idx]);
+            std::vector<std::pair<E, E>> arms;
+            for (std::size_t j = 0; j < doms[k].size(); ++j)
+                arms.emplace_back(doms[k][j], sel(row, k - 1, idx + j * radix[k]));
+            return case_of(var(names[k], line), arms, line);
+        };
+        std::vector<std::pair<E, E>> arms;
+        for (auto& sname : states) arms.emplace_back(st(sname), sel(rows[sname], int(doms.size()) - 1, 0));
+        return case_of(var("state", line), arms, line);
+    }
+
+    // case EXPR of { P -> E, ..., _ -> E }
+    E case_expr(int line) {
+        E scrut = expr();
+        if (!at_id("of")) err("expected 'of'");
+        i_++;
+        eat("{");
+        std::vector<std::pair<E, E>> arms;
+        E deflt;
+        while (!opt("}")) {
+            if (deflt) err("_ must be the last arm of a case");
+            if (at_id("_")) {
+                i_++;
+                eat("->");
+                deflt = expr();
+            } else {
+                E pat = primary();
+                eat("->");
+                arms.emplace_back(pat, expr());
+            }
+            if (!opt(",")) opt(";");
+        }
+        if (deflt) arms.emplace_back(nullptr, deflt);
+        return case_of(scrut, arms, line);
+    }
+
+    void call_args(std::vector<E>& args, OMap<E>& kwargs) {
+        eat("(");
+        if (!at(")"))
+            while (true) {
+                if (t().kind == TK::Id && peek().text == "=") {
+                    std::string k = ident(); eat("=");
+                    kwargs.set(k, expr());
+                } else {
+                    args.push_back(expr());
+                }
+                if (!opt(",")) break;
+            }
+        eat(")");
+    }
+
+    T type() {
+        int line = t().line;
+        std::string n = ident();
+        if (n == "Int" && opt("[")) {
+            E lo = expr(); eat(".."); E hi = expr(); eat("]");
+            return std::make_shared<TyAst>(TyAst{TyK::Int, "", lo, hi, line});
+        }
+        if (n == "Mod" && opt("[")) {
+            E m = expr(); eat("]");
+            return std::make_shared<TyAst>(TyAst{TyK::Mod, "", m, nullptr, line});
+        }
+        return std::make_shared<TyAst>(TyAst{TyK::Name, n, nullptr, nullptr, line});
+    }
+
+    E expr() {
+        int line = t().line;
+        if (opt("if")) {
+            E c = expr(); eat("then"); E th = expr(); eat("else");
+            return ifx(c, th, expr(), line);
+        }
+        if (opt("let")) {
+            Expr x(EK::Let);
+            x.line = line;
+            x.name = ident(); eat("="); x.a = expr(); eat("in"); x.b = expr();
+            return mk(x);
+        }
+        return binary(0);
+    }
+
+    E binary(int lvl) {
+        static const std::vector<std::vector<std::string>> levels = {
+            {"or"}, {"xor"}, {"and"}, {}, {"+", "-"}, {"*", "/", "%"}};
+        if (lvl == int(levels.size())) return unary();
+        auto& ops = levels[lvl];
+        if (ops.empty()) {   // non-associative comparisons
+            E l = binary(lvl + 1);
+            for (const char* c : {"==", "!=", "<", "<=", ">", ">="})
+                if (at(c)) {
+                    std::string op = t().text;
+                    int line = t().line;
+                    i_++;
+                    return bin(op, l, binary(lvl + 1), line);
+                }
+            return l;
+        }
+        E l = binary(lvl + 1);
+        while (true) {
+            bool hit = false;
+            for (auto& o : ops)
+                if (at(o)) hit = true;
+            if (!hit) break;
+            std::string op = t().text;
+            int line = t().line;
+            i_++;
+            l = bin(op, l, binary(lvl + 1), line);
+        }
+        return l;
+    }
+
+    E unary() {
+        int line = t().line;
+        if (opt("-")) return un("-", unary(), line);
+        if (opt("not")) return un("not", unary(), line);
+        return power();
+    }
+
+    E power() {
+        E b = primary();
+        if (at("^")) {
+            int line = t().line;
+            i_++;
+            return bin("^", b, unary(), line);   // right associative
+        }
+        return b;
+    }
+
+    E primary() {
+        Tok tk = t();
+        if (tk.kind == TK::Int) {
+            i_++;
+            errno = 0;
+            char* end = nullptr;
+            long long v = std::strtoll(tk.text.c_str(), &end, 10);
+            if (errno) serr(tk.line, "integer " + tk.text + " is too large");
+            return num(v, tk.line);
+        }
+        if (opt("true")) return boollit(true, tk.line);
+        if (opt("false")) return boollit(false, tk.line);
+        if (opt("(")) {
+            E e = expr(); eat(")");
+            return e;
+        }
+        if (at("wrap") || at("sat") || at("narrow")) {
+            i_++;
+            Expr x(EK::Conv);
+            x.op = tk.text;
+            x.line = tk.line;
+            eat("<"); x.ty = type(); eat(">");
+            eat("("); x.a = expr(); eat(")");
+            return mk(x);
+        }
+        if (tk.kind == TK::Id && tk.text == "case") {
+            const std::string& nt = peek().text;
+            if (nt != "(" && nt != "." && nt != ")" && nt != "," && nt != "=" && nt != "}") {
+                i_++;
+                return case_expr(tk.line);
+            }
+        }
+        if (tk.kind == TK::Id) {
+            std::string n = ident();
+            if (at("(")) {
+                Expr x(EK::Call);
+                x.name = n;
+                x.line = tk.line;
+                OMap<E> kw;
+                call_args(x.args, kw);
+                if (!kw.keys.empty()) err("named arguments are only for inst");
+                return mk(x);
+            }
+            if (opt(".")) return field(n, ident(), tk.line);
+            return var(n, tk.line);
+        }
+        err("expected an expression");
+    }
+};
+
+// ------------------------------------------------------------------- types --
+
+Type tbool() { return Type{}; }
+Type tint(i64 lo, i64 hi) {
+    if (lo > hi) throw Error("empty integer range Int[" + std::to_string(lo) + ".." + std::to_string(hi) + "]");
+    Type t;
+    t.kind = Kind::Int; t.lo = lo; t.hi = hi;
+    return t;
+}
+Type tmod(i64 m) {
+    if (m < 1) throw Error("Mod[" + std::to_string(m) + "]: modulus must be >= 1");
+    Type t;
+    t.kind = Kind::Mod; t.lo = 0; t.hi = m - 1;
+    return t;
+}
+Type tenum(const std::string& name, const std::vector<std::string>& ms) {
+    Type t;
+    t.kind = Kind::Enum; t.lo = 0; t.hi = i64(ms.size()) - 1; t.ename = name; t.tags = ms;
+    return t;
+}
+std::string pretty(const Type& t) {
+    switch (t.kind) {
+    case Kind::Bool: return "Bool";
+    case Kind::Int: return "Int[" + std::to_string(t.lo) + ".." + std::to_string(t.hi) + "]";
+    case Kind::Mod: return "Mod[" + std::to_string(t.modulus()) + "]";
+    case Kind::Enum: return t.ename;
+    }
+    return "?";
+}
+bool is(const Type& t, Kind k) { return t.kind == k; }
+bool subtype(const Type& a, const Type& b) {
+    if (is(a, Kind::Int) && is(b, Kind::Int)) return b.lo <= a.lo && a.hi <= b.hi;
+    return a == b;
+}
+
+std::string pretty_list(const std::vector<Type>& ts) {
+    std::string s;
+    for (std::size_t i = 0; i < ts.size(); ++i) s += (i ? ", " : "") + pretty(ts[i]);
+    return s;
+}
+
+Type corners(i64 (*f)(i64, i64), const Type& a, const Type& b) {
+    i64 v[4] = {f(a.lo, b.lo), f(a.lo, b.hi), f(a.hi, b.lo), f(a.hi, b.hi)};
+    return tint(*std::min_element(v, v + 4), *std::max_element(v, v + 4));
+}
+
+// Result type of op on operand types (prims.result_type); throws Error when ill-typed.
+Type result_type(Op op, const std::vector<Type>& ts, const Type* target) {
+    auto need = [](bool c, const std::string& msg) {
+        if (!c) throw Error(msg);
+    };
+    std::string name = op_name(op);
+    auto all = [&](Kind k) {
+        for (auto& t : ts)
+            if (!is(t, k)) return false;
+        return true;
+    };
+    auto ints = [&] { need(all(Kind::Int), "`" + name + "` needs Int operands, got " + pretty_list(ts)); };
+    switch (op) {
+    case Op::Add: case Op::Sub: case Op::Mul: case Op::Min: case Op::Max: {
+        ints();
+        const Type &a = ts[0], &b = ts[1];
+        if (op == Op::Add) return tint(a.lo + b.lo, a.hi + b.hi);
+        if (op == Op::Sub) return tint(a.lo - b.hi, a.hi - b.lo);
+        if (op == Op::Mul) return corners([](i64 x, i64 y) { return x * y; }, a, b);
+        if (op == Op::Min) return tint(std::min(a.lo, b.lo), std::min(a.hi, b.hi));
+        return tint(std::max(a.lo, b.lo), std::max(a.hi, b.hi));
+    }
+    case Op::Neg: ints(); return tint(-ts[0].hi, -ts[0].lo);
+    case Op::Abs: {
+        ints();
+        const Type& a = ts[0];
+        if (a.lo >= 0) return a;
+        if (a.hi <= 0) return tint(-a.hi, -a.lo);
+        return tint(0, std::max(-a.lo, a.hi));
+    }
+    case Op::Div: case Op::Mod: {
+        ints();
+        const Type &a = ts[0], &b = ts[1];
+        need(!(b.lo <= 0 && 0 <= b.hi), "division by a value of type " + pretty(b) +
+                                            ", which may be 0; narrow or sat the divisor to a range excluding 0");
+        if (op == Op::Div) return corners([](i64 x, i64 y) { return fdiv(x, y); }, a, b);
+        if (b.lo > 0) {
+            if (a.lo >= 0 && a.hi < b.lo) return a;
+            return tint(0, b.hi - 1);
+        }
+        return tint(b.lo + 1, 0);
+    }
+    case Op::Eq: case Op::Ne: {
+        const Type &a = ts[0], &b = ts[1];
+        need(a.kind == b.kind, "cannot compare " + pretty(a) + " with " + pretty(b));
+        need(is(a, Kind::Int) || a == b, "cannot compare " + pretty(a) + " with " + pretty(b));
+        return tbool();
+    }
+    case Op::Lt: case Op::Le: {
+        bool anymod = false;
+        for (auto& t : ts) anymod |= is(t, Kind::Mod);
+        need(all(Kind::Int), "ordering needs Int operands, got " + pretty_list(ts) +
+                                 (anymod ? "; Mod[m] is a ring with no order: use val(x)" : ""));
+        return tbool();
+    }
+    case Op::And: case Op::Or: case Op::Xor: case Op::Not:
+        need(all(Kind::Bool), "`" + name + "` needs Bool operands");
+        return tbool();
+    case Op::MAdd: case Op::MSub: case Op::MMul: case Op::MNeg: {
+        bool same = all(Kind::Mod);
+        for (auto& t : ts) same = same && t.hi == ts[0].hi;
+        need(same, "`" + name + "` needs Mod operands with one modulus, got " + pretty_list(ts));
+        return ts[0];
+    }
+    case Op::Val:
+        need(is(ts[0], Kind::Mod) || is(ts[0], Kind::Enum), "val() takes a Mod or Enum value");
+        return tint(ts[0].lo, ts[0].hi);
+    case Op::Mux: {
+        const Type &c = ts[0], &a = ts[1], &b = ts[2];
+        need(is(c, Kind::Bool), "if-condition must be Bool");
+        if (is(a, Kind::Int) && is(b, Kind::Int)) return tint(std::min(a.lo, b.lo), std::max(a.hi, b.hi));
+        need(a == b, "if-branches have different types " + pretty(a) + " / " + pretty(b));
+        return a;
+    }
+    case Op::Wrap: {
+        const Type& a = ts[0];
+        need(target && (is(*target, Kind::Int) || is(*target, Kind::Mod)), "wrap<T> needs an Int or Mod target");
+        if (is(a, Kind::Mod))
+            need(is(*target, Kind::Mod) && a.modulus() % target->modulus() == 0,
+                 "wrap<" + pretty(*target) + "> of " + pretty(a) +
+                     " is not a function on residues (needs a modulus dividing " + std::to_string(a.modulus()) +
+                     "); use val() first");
+        else
+            need(is(a, Kind::Int), "wrap<> of " + pretty(a));
+        return *target;
+    }
+    case Op::Sat:
+        need(is(ts[0], Kind::Int) && target && is(*target, Kind::Int), "sat<> converts Int to Int");
+        return *target;
+    case Op::Narrow:
+        need(is(ts[0], Kind::Int) && target && is(*target, Kind::Int), "narrow<> converts Int to Int");
+        need(is(ts[1], Kind::Bool), "narrow guard must be Bool");
+        return *target;
+    case Op::Count: break;
+    }
+    throw Error("unknown operator " + name);
+}
+
+// --------------------------------------------------------------- builder --
+
+class Builder {
+public:
+    std::vector<sg::Node> nodes;
+
+    int leaf(sg::NodeKind kind, const Type& ty, const std::string& name, i64 value = 0) {
+        sg::Node n;
+        n.kind = kind; n.type = ty; n.name = name; n.value = value;
+        nodes.push_back(n);
+        return int(nodes.size()) - 1;
+    }
+
+    int cnst(const Type& ty, i64 v) {
+        std::string key = "const|" + ty.token() + "|" + std::to_string(v);
+        auto it = cse_.find(key);
+        if (it != cse_.end()) return it->second;
+        sg::Node n;
+        n.kind = sg::NodeKind::Const; n.type = ty; n.value = v;
+        nodes.push_back(n);
+        return cse_[key] = int(nodes.size()) - 1;
+    }
+
+    const Type& ty(int i) const { return nodes[i].type; }
+    std::optional<i64> cval(int i) const {
+        if (nodes[i].kind == sg::NodeKind::Const) return nodes[i].value;
+        return std::nullopt;
+    }
+
+    int op(Op op, std::vector<int> args, const Type* target = nullptr, int line = 0) {
+        std::vector<Type> ts;
+        for (int a : args) ts.push_back(ty(a));
+        Type t;
+        try {
+            t = result_type(op, ts, target);
+        } catch (const Error& e) {
+            serr(line, e.what());
+        }
+        std::vector<std::optional<i64>> cs;
+        bool allc = true;
+        for (int a : args) {
+            cs.push_back(cval(a));
+            allc = allc && cs.back().has_value();
+        }
+        if (allc) {   // constant folding
+            i64 x = *cs[0], y = cs.size() > 1 ? *cs[1] : 0, z = cs.size() > 2 ? *cs[2] : 0;
+            i64 v;
+            try {
+                v = apply(op, t, x, y, z);
+            } catch (const NarrowFailure& f) {
+                serr(line, "constant narrow: value " + std::to_string(f.value) + " is outside " + pretty(t));
+            }
+            if (is(t, Kind::Int) && op != Op::Wrap && op != Op::Sat && op != Op::Narrow) t = tint(v, v);
+            return cnst(t, v);
+        }
+        // cheap algebraic simplifications (all exact)
+        if (op == Op::Mux && cs[0]) return *cs[0] ? args[1] : args[2];
+        if (op == Op::Mux && args[1] == args[2]) return args[1];
+        if ((op == Op::And || op == Op::Or) && (cs[0] || cs[1])) {
+            i64 c = cs[0] ? *cs[0] : *cs[1];
+            int other = cs[0] ? args[1] : args[0];
+            if (op == Op::And) return c ? other : cnst(tbool(), 0);
+            return c ? cnst(tbool(), 1) : other;
+        }
+        if ((op == Op::Wrap || op == Op::Sat || op == Op::Narrow) && subtype(ty(args[0]), *target) &&
+            !is(*target, Kind::Mod))
+            return args[0];   // already in range: identity
+        std::string key = std::string(op_name(op)) + "|" + t.token();
+        for (int a : args) key += "|" + std::to_string(a);
+        auto it = cse_.find(key);
+        if (it != cse_.end()) return it->second;
+        sg::Node n;
+        n.kind = sg::NodeKind::Op; n.op = op; n.type = t; n.args = args;
+        nodes.push_back(n);
+        return cse_[key] = int(nodes.size()) - 1;
+    }
+
+private:
+    std::map<std::string, int> cse_;
+};
+
+// ----------------------------------------------------------------- scopes --
+
+class Elaborator;
+
+struct Scope;
+struct Def {
+    enum K { In, Node, Ex, Inst } k = In;
+    std::function<int()> thunk;   // In
+    int node = -1;                // Node
+    E expr;                       // Ex
+    int line = 0;
+    Scope* inst = nullptr;        // Inst
+};
+
+struct Scope {
+    Scope(Elaborator* e, const ProcDecl* d, std::string p, Builder* bb, bool f = false)
+        : el(e), decl(d), prefix(std::move(p)), b(bb), fn(f) {}
+    Elaborator* el;
+    const ProcDecl* decl;
+    std::string prefix;
+    Builder* b;
+    bool fn = false;   // a function body: sees only its parameters, constants and functions
+    std::map<std::string, Def> defs;
+    std::map<std::string, int> memo;
+    std::vector<std::string> visiting;
+    std::map<std::string, int> regs;
+
+    void define(const std::string& n, Def d, int line) {
+        if (defs.count(n)) serr(line, n + " defined twice in " + decl->name);
+        defs[n] = std::move(d);
+    }
+    int lookup(const std::string& n, int line);   // -1: not defined here
+};
+
+const std::map<std::string, Op> kBinops = {
+    {"+", Op::Add}, {"-", Op::Sub}, {"*", Op::Mul}, {"/", Op::Div}, {"%", Op::Mod}, {"==", Op::Eq},
+    {"!=", Op::Ne}, {"<", Op::Lt}, {"<=", Op::Le}, {"and", Op::And}, {"or", Op::Or}, {"xor", Op::Xor}};
+
+struct WorkItem {
+    enum K { Next, Assert, Assume } k;
+    Scope* sc;
+    std::string name;
+    E e;
+    int line;
+};
+
+class Elaborator {
+public:
+    explicit Elaborator(const Program& p) : prog(p) {}
+
+    const Program& prog;
+    int depth = 0;
+    int guard = -1;   // the path condition (node id); -1 = true
+    std::vector<WorkItem> work;
+    std::vector<std::unique_ptr<Scope>> scopes;
+
+    Type type(const T& t) {
+        try {
+            if (t->k == TyK::Int) return tint(const_value(t->lo, t->line), const_value(t->hi, t->line));
+            if (t->k == TyK::Mod) return tmod(const_value(t->lo, t->line));
+        } catch (const Error& e) {
+            std::string m = e.what();
+            if (m.rfind("line ", 0) == 0) throw;
+            serr(0, m);
+        }
+        if (t->name == "Bool") return tbool();
+        if (auto* x = prog.types.get(t->name)) return type(*x);
+        if (auto* x = prog.enums.get(t->name)) return tenum(t->name, *x);
+        serr(t->line, "unknown type " + t->name);
+    }
+
+    i64 const_value(const E& e, int line = 0, int nest = 0) {
+        if (nest > 1000) serr(line, "a constant is defined in terms of itself");
+        switch (e->k) {
+        case EK::Num: return e->v;
+        case EK::Un:
+            if (e->op == "-") return -const_value(e->a, line, nest + 1);
+            break;
+        case EK::Var:
+            if (auto* c = prog.consts.get(e->name)) return const_value(*c, line, nest + 1);
+            break;
+        case EK::Bin: {
+            static const std::set<std::string> ar = {"+", "-", "*", "/", "%", "^"};
+            if (!ar.count(e->op)) break;
+            i64 a = const_value(e->a, line, nest + 1), b = const_value(e->b, line, nest + 1);
+            if ((e->op == "/" || e->op == "%") && b == 0) serr(line, "division by zero in constant");
+            if (e->op == "^" && b < 0) serr(line, "negative exponent");
+            if (e->op == "+") return a + b;
+            if (e->op == "-") return a - b;
+            if (e->op == "*") return a * b;
+            if (e->op == "/") return fdiv(a, b);
+            if (e->op == "%") return fmod(a, b);
+            i64 r = 1;
+            for (i64 k = 0; k < b; ++k) {
+                if (__builtin_mul_overflow(r, a, &r)) serr(line, "constant too large");
+            }
+            return r;
+        }
+        case EK::Bool: return e->v;
+        case EK::Field:
+            if (auto* ms = prog.enums.get(e->name)) {
+                for (std::size_t i = 0; i < ms->size(); ++i)
+                    if ((*ms)[i] == e->field) return i64(i);
+                throw Error(e->name + " has no member " + e->field);   // Python: ValueError
+            }
+            break;
+        default: break;
+        }
+        serr(e->line ? e->line : line, "expected a compile-time constant");
+    }
+
+    int coerce(int nid, const Type& target, Builder& b, int line, const std::string& what) {
+        const Type& t = b.ty(nid);
+        if (subtype(t, target)) return nid;
+        if (is(target, Kind::Mod) && is(t, Kind::Int)) return b.op(Op::Wrap, {nid}, &target, line);
+        std::string hint;
+        if (is(t, Kind::Int) && is(target, Kind::Int))
+            hint = "; the value may lie outside the target. Use wrap<T>(e), sat<T>(e), or narrow<T>(e) to assert "
+                   "it is in range (a proof obligation)";
+        serr(line, what + ": " + pretty(t) + " does not fit " + pretty(target) + hint);
+    }
+
+    std::pair<int, int> unify_mod(int a, int c, Builder& b, int line) {
+        Type ta = b.ty(a), tc = b.ty(c);
+        if (is(ta, Kind::Mod) && is(tc, Kind::Int)) return {a, b.op(Op::Wrap, {c}, &ta, line)};
+        if (is(tc, Kind::Mod) && is(ta, Kind::Int)) return {b.op(Op::Wrap, {a}, &tc, line), c};
+        return {a, c};
+    }
+
+    using Env = std::map<std::string, int>;
+
+    int expr(const E& e, Scope& sc, const Env& env) {
+        Builder& b = *sc.b;
+        switch (e->k) {
+        case EK::Num: return b.cnst(tint(e->v, e->v), e->v);
+        case EK::Bool: return b.cnst(tbool(), e->v);
+        case EK::Var: {
+            auto it = env.find(e->name);
+            if (it != env.end()) return it->second;
+            int nid = sc.lookup(e->name, e->line);
+            if (nid >= 0) return nid;
+            if (auto* c = prog.consts.get(e->name)) {
+                i64 v = const_value(*c, e->line);
+                return b.cnst(tint(v, v), v);
+            }
+            serr(e->line, "unknown name " + e->name + " in " + sc.decl->name);
+        }
+        case EK::Field: {
+            if (auto* ms = prog.enums.get(e->name)) {
+                for (std::size_t i = 0; i < ms->size(); ++i)
+                    if ((*ms)[i] == e->field) return b.cnst(tenum(e->name, *ms), i64(i));
+                serr(e->line, e->name + " has no member " + e->field);
+            }
+            auto it = sc.defs.find(e->name);
+            if (it == sc.defs.end() || it->second.k != Def::Inst)
+                serr(e->line, e->name + " is not an instance or enum");
+            Scope* child = it->second.inst;
+            bool has = false;
+            for (auto& p : child->decl->outputs) has |= p.name == e->field;
+            if (!has) serr(e->line, child->decl->name + " has no output " + e->field);
+            return child->lookup(e->field, e->line);
+        }
+        case EK::Un: {
+            int x = expr(e->a, sc, env);
+            if (e->op == "not") return b.op(Op::Not, {x}, nullptr, e->line);
+            if (is(b.ty(x), Kind::Mod)) return b.op(Op::MNeg, {x}, nullptr, e->line);
+            return b.op(Op::Neg, {x}, nullptr, e->line);
+        }
+        case EK::Bin: {
+            if (e->op == "^") {
+                i64 v = const_value(e, e->line);
+                return b.cnst(tint(v, v), v);
+            }
+            int l = expr(e->a, sc, env), r = expr(e->b, sc, env);
+            if (e->op == ">" || e->op == ">=")
+                return b.op(e->op == ">" ? Op::Lt : Op::Le, {r, l}, nullptr, e->line);
+            Op op = kBinops.at(e->op);
+            if (op == Op::Add || op == Op::Sub || op == Op::Mul || op == Op::Eq || op == Op::Ne) {
+                std::tie(l, r) = unify_mod(l, r, b, e->line);
+                if (is(b.ty(l), Kind::Mod)) {
+                    if (op == Op::Add) op = Op::MAdd;
+                    else if (op == Op::Sub) op = Op::MSub;
+                    else if (op == Op::Mul) op = Op::MMul;
+                }
+            }
+            return b.op(op, {l, r}, nullptr, e->line);
+        }
+        case EK::If: {
+            int c = expr(e->a, sc, env);
+            int saved = guard;
+            guard = saved < 0 ? c : b.op(Op::And, {saved, c});
+            int t = expr(e->b, sc, env);
+            int nc = b.op(Op::Not, {c});
+            guard = saved < 0 ? nc : b.op(Op::And, {saved, nc});
+            int f = expr(e->c, sc, env);
+            guard = saved;
+            std::tie(t, f) = unify_mod(t, f, b, e->line);
+            return b.op(Op::Mux, {c, t, f}, nullptr, e->line);
+        }
+        case EK::Let: {
+            int v = expr(e->a, sc, env);
+            Env env2 = env;
+            env2[e->name] = v;
+            return expr(e->b, sc, env2);
+        }
+        case EK::Conv: {
+            int x = expr(e->a, sc, env);
+            if (e->op == "narrow") {
+                int g = guard >= 0 ? guard : b.cnst(tbool(), 1);
+                Type tt = type(e->ty);
+                return b.op(Op::Narrow, {x, g}, &tt, e->line);
+            }
+            Type tt = type(e->ty);
+            return b.op(e->op == "wrap" ? Op::Wrap : Op::Sat, {x}, &tt, e->line);
+        }
+        case EK::Call: return call(e, sc, env);
+        }
+        serr(e->line, "cannot elaborate this expression");
+    }
+
+    int call(const E& e, Scope& sc, const Env& env) {
+        Builder& b = *sc.b;
+        std::vector<int> args;
+        for (auto& a : e->args) args.push_back(expr(a, sc, env));
+        static const std::map<std::string, std::pair<int, Op>> builtins = {
+            {"min", {2, Op::Min}}, {"max", {2, Op::Max}}, {"abs", {1, Op::Abs}}, {"val", {1, Op::Val}}};
+        auto bi = builtins.find(e->name);
+        if (bi != builtins.end() && !prog.fns.has(e->name)) {
+            if (int(args.size()) != bi->second.first)
+                serr(e->line, e->name + " takes " + std::to_string(bi->second.first) + " arguments");
+            return b.op(bi->second.second, args, nullptr, e->line);
+        }
+        auto* fp = prog.fns.get(e->name);
+        if (!fp)
+            serr(e->line, "unknown function " + e->name +
+                              (prog.procs.has(e->name) ? " (processes are used with `inst`)" : ""));
+        const FnDecl& f = **fp;
+        if (args.size() != f.params.size())
+            serr(e->line, f.name + " takes " + std::to_string(f.params.size()) + " arguments");
+        if (++depth > 200) serr(e->line, "function inlining too deep (recursion is not allowed)");
+        Env fenv;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            auto& [pn, pty] = f.params[i];
+            fenv[pn] = pty ? coerce(args[i], type(pty), b, e->line, "argument " + pn + " of " + f.name) : args[i];
+        }
+        Scope fs(this, sc.decl, sc.prefix, sc.b, true);
+        int r = expr(f.body, fs, fenv);
+        if (f.ret) r = coerce(r, type(f.ret), b, e->line, "result of " + f.name);
+        depth--;
+        return r;
+    }
+
+    Scope* make_scope(const ProcDecl& decl, const std::string& prefix, Builder& b,
+                      const std::vector<std::pair<std::string, std::function<int()>>>& inputs) {
+        scopes.push_back(std::make_unique<Scope>(this, &decl, prefix, &b));
+        Scope& sc = *scopes.back();
+        for (auto& [name, th] : inputs) {
+            Def d; d.k = Def::In;
+            d.thunk = th;
+            sc.defs[name] = d;
+        }
+        for (auto& r : decl.regs) {
+            Type ty = type(r.ty);
+            i64 iv = const_value(r.init, r.line);
+            if (!ty.contains(iv))
+                serr(r.line, "reg " + r.name + ": initial value " + std::to_string(iv) + " not in " + pretty(ty));
+            int rid = b.leaf(sg::NodeKind::Reg, ty, prefix + r.name, iv);
+            sc.regs[r.name] = rid;
+            Def d; d.k = Def::Node;
+            d.node = rid;
+            sc.defs[r.name] = d;
+        }
+        for (auto& l : decl.lets) {
+            Def d; d.k = Def::Ex;
+            d.expr = l.e; d.line = l.line;
+            sc.define(l.name, d, l.line);
+        }
+        for (auto& a : decl.assigns) {
+            bool out = false;
+            for (auto& p : decl.outputs) out |= p.name == a.name;
+            if (!out)
+                serr(a.line, "`" + a.name + " = ...` but " + a.name + " is not an output of " + decl.name +
+                                 " (use `let` for local names)");
+            Def d; d.k = Def::Ex;
+            d.expr = a.e; d.line = a.line;
+            sc.define(a.name, d, a.line);
+        }
+        for (auto& in : decl.insts) {
+            auto* subp = prog.procs.get(in.proc);
+            if (!subp || (*subp)->is_system) serr(in.line, "unknown process " + in.proc);
+            const ProcDecl& sub = **subp;
+            if (in.args.size() > sub.inputs.size())
+                serr(in.line, in.proc + " takes " + std::to_string(sub.inputs.size()) + " inputs");
+            OMap<E> bound;
+            for (std::size_t i = 0; i < in.args.size(); ++i) bound.set(sub.inputs[i].name, in.args[i]);
+            for (auto& k : in.kwargs.keys) {
+                bool ok = false;
+                for (auto& p : sub.inputs) ok |= p.name == k;
+                if (!ok) serr(in.line, in.proc + " has no input " + k);
+                bound.set(k, *in.kwargs.get(k));
+            }
+            std::string missing;
+            for (auto& p : sub.inputs)
+                if (!bound.has(p.name)) missing += (missing.empty() ? "'" : ", '") + p.name + "'";
+            if (!missing.empty()) serr(in.line, "inst " + in.name + ": inputs [" + missing + "] not connected");
+            std::vector<std::pair<std::string, std::function<int()>>> thunks;
+            for (auto& p : sub.inputs) {
+                E ast = *bound.get(p.name);
+                Port port = p;
+                std::string pn = in.proc;
+                Scope* parent = &sc;
+                thunks.emplace_back(p.name, [this, parent, ast, port, pn]() {
+                    int nid = expr(ast, *parent, {});
+                    return coerce(nid, type(port.ty), *parent->b, ast->line, "input " + pn + "." + port.name);
+                });
+            }
+            Scope* child = make_scope(sub, prefix + in.name + ".", b, thunks);
+            Def d; d.k = Def::Inst;
+            d.inst = child;
+            sc.define(in.name, d, in.line);
+        }
+        for (auto& n : decl.nexts) {
+            if (!sc.regs.count(n.name)) serr(n.line, "next " + n.name + ": " + n.name + " is not a register");
+            work.push_back({WorkItem::Next, &sc, n.name, n.e, n.line});
+        }
+        for (auto& a : decl.asserts) work.push_back({WorkItem::Assert, &sc, prefix + a.name, a.e, a.line});
+        for (auto& a : decl.assumes) work.push_back({WorkItem::Assume, &sc, "", a.first, a.second});
+        return &sc;
+    }
+
+    sg::Proc proc_graph(const ProcDecl& decl);
+    sg::System system(const ProcDecl& decl, std::vector<sg::Proc>& procs);
+};
+
+int Scope::lookup(const std::string& n, int line) {
+    if (fn) return -1;
+    auto m = memo.find(n);
+    if (m != memo.end()) return m->second;
+    auto it = defs.find(n);
+    if (it == defs.end()) return -1;
+    const Def& d = it->second;
+    if (d.k == Def::Node) return d.node;
+    if (d.k == Def::Inst) serr(line, n + " is an instance; use " + n + ".<output>");
+    for (std::size_t i = 0; i < visiting.size(); ++i)
+        if (visiting[i] == n) {
+            std::string cyc;
+            for (std::size_t j = i; j < visiting.size(); ++j) cyc += prefix + visiting[j] + " -> ";
+            serr(line, "combinational cycle (no register on the loop): " + cyc + prefix + n);
+        }
+    visiting.push_back(n);
+    int saved = el->guard;
+    el->guard = -1;   // named definitions are unconditional
+    int nid;
+    if (d.k == Def::In) {
+        nid = d.thunk();
+    } else {
+        nid = el->expr(d.expr, *this, {});
+        for (auto& p : decl->outputs)
+            if (p.name == n) {
+                nid = el->coerce(nid, el->type(p.ty), *b, d.line, "output " + n);
+                break;
+            }
+    }
+    el->guard = saved;
+    visiting.pop_back();
+    memo[n] = nid;
+    return nid;
+}
+
+// Dead-node elimination and dense renumbering (keeps topological order; keeps all inputs
+// and registers so port lists are stable).
+sg::Proc compact(const std::string& name, const std::vector<sg::Node>& nodes, const std::map<int, int>& nexts,
+                 const std::vector<std::pair<std::string, int>>& outs,
+                 const std::vector<std::pair<std::string, int>>& asserts, const std::vector<int>& assumes) {
+    std::vector<char> live(nodes.size(), 0);
+    std::vector<int> stack;
+    for (auto& o : outs) stack.push_back(o.second);
+    for (auto& a : asserts) stack.push_back(a.second);
+    for (int a : assumes) stack.push_back(a);
+    for (auto& [r, e] : nexts) stack.push_back(e);
+    while (!stack.empty()) {
+        int i = stack.back();
+        stack.pop_back();
+        if (live[i]) continue;
+        live[i] = 1;
+        for (int a : nodes[i].args) stack.push_back(a);
+    }
+    auto cls = [&](int i) {
+        return nodes[i].kind == sg::NodeKind::Input ? 0 : nodes[i].kind == sg::NodeKind::Reg ? 1 : 2;
+    };
+    std::vector<int> keep;
+    for (int i = 0; i < int(nodes.size()); ++i)
+        if (live[i] || cls(i) < 2) keep.push_back(i);
+    std::stable_sort(keep.begin(), keep.end(), [&](int a, int b) { return cls(a) < cls(b); });
+    std::map<int, int> remap;
+    for (int k = 0; k < int(keep.size()); ++k) remap[keep[k]] = k;
+    sg::Proc p;
+    p.name = name;
+    for (int old : keep) {
+        sg::Node n = nodes[old];
+        for (int& a : n.args) a = remap.at(a);
+        int id = p.add(n);
+        if (n.kind == sg::NodeKind::Input) p.inputs.push_back(id);
+        if (n.kind == sg::NodeKind::Reg) p.regs.push_back(id);
+    }
+    for (auto& [r, e] : nexts)
+        if (remap.at(e) != remap.at(r)) p.next[remap.at(r)] = remap.at(e);
+    for (auto& [n, e] : outs) p.outs.emplace_back(n, remap.at(e));
+    for (auto& [n, e] : asserts) p.asserts.emplace_back(n, remap.at(e));
+    for (int e : assumes) p.assumes.push_back(remap.at(e));
+    return p;
+}
+
+sg::Proc Elaborator::proc_graph(const ProcDecl& decl) {
+    Builder b;
+    std::vector<std::pair<std::string, std::function<int()>>> inputs;
+    for (auto& p : decl.inputs) {
+        int nid = b.leaf(sg::NodeKind::Input, type(p.ty), p.name);
+        inputs.emplace_back(p.name, [nid] { return nid; });
+    }
+    work.clear();
+    Scope* top = make_scope(decl, "", b, inputs);
+    std::vector<std::pair<std::string, int>> outs, asserts;
+    std::vector<int> assumes;
+    std::map<int, int> nexts;
+    for (auto& p : decl.outputs) {
+        if (!top->defs.count(p.name)) serr(decl.line, "output " + p.name + " of " + decl.name + " is never assigned");
+        outs.emplace_back(p.name, top->lookup(p.name, decl.line));
+    }
+    guard = -1;
+    for (std::size_t i = 0; i < work.size(); ++i) {
+        WorkItem w = work[i];
+        int nid = expr(w.e, *w.sc, {});
+        if (w.k == WorkItem::Next) {
+            int rid = w.sc->regs.at(w.name);
+            nexts[rid] = coerce(nid, b.ty(rid), b, w.line, "next " + w.sc->prefix + w.name);
+        } else if (w.k == WorkItem::Assert) {
+            if (!is(b.ty(nid), Kind::Bool)) serr(w.line, "assert " + w.name + " is not Bool");
+            asserts.emplace_back(w.name, nid);
+        } else {
+            if (!is(b.ty(nid), Kind::Bool)) serr(w.line, "assume is not Bool");
+            assumes.push_back(nid);
+        }
+    }
+    return compact(decl.name, b.nodes, nexts, outs, asserts, assumes);
+}
+
+sg::System Elaborator::system(const ProcDecl& decl, std::vector<sg::Proc>& procs) {
+    sg::System s;
+    s.name = decl.name;
+    for (auto& p : decl.inputs) s.inputs.emplace_back(p.name, type(p.ty));
+    std::map<std::string, std::string> inst_names;
+    auto have = [&](const std::string& pn) {
+        for (auto& p : procs)
+            if (p.name == pn) return true;
+        return false;
+    };
+    for (auto& in : decl.insts) {
+        auto* subp = prog.procs.get(in.proc);
+        if (!subp || (*subp)->is_system) serr(in.line, "unknown process " + in.proc);
+        if (!have(in.proc)) procs.push_back(proc_graph(**subp));
+        s.insts.emplace_back(in.name, in.proc);
+        inst_names[in.name] = in.proc;
+    }
+    std::set<std::string> sys_in;
+    for (auto& p : decl.inputs) sys_in.insert(p.name);
+    auto source = [&](const E& a, int line) {
+        sg::Source src;
+        if (a->k == EK::Var && sys_in.count(a->name)) {
+            src.from_input = true;
+            src.a = a->name;
+            return src;
+        }
+        if (a->k == EK::Field && inst_names.count(a->name)) {
+            src.from_input = false;
+            src.a = a->name;
+            src.b = a->field;
+            return src;
+        }
+        serr(line, "a system connects ports only: use a system input or inst.output (put logic inside a proc)");
+    };
+    for (auto& in : decl.insts) {
+        const ProcDecl& sub = **prog.procs.get(in.proc);
+        OMap<E> bound;
+        for (std::size_t i = 0; i < in.args.size() && i < sub.inputs.size(); ++i) bound.set(sub.inputs[i].name, in.args[i]);
+        for (auto& k : in.kwargs.keys) bound.set(k, *in.kwargs.get(k));
+        for (auto& p : sub.inputs) {
+            if (!bound.has(p.name)) serr(in.line, "inst " + in.name + ": input " + p.name + " not connected");
+            s.bind(in.name, p.name, source(*bound.get(p.name), in.line));
+        }
+    }
+    for (auto& a : decl.assigns) {
+        sg::Source src = source(a.e, a.line);
+        if (src.from_input) serr(a.line, "system outputs must come from instances");
+        s.outputs.emplace_back(a.name, src.a, src.b);
+    }
+    if (!decl.lets.empty() || !decl.regs.empty() || !decl.nexts.empty() || !decl.asserts.empty() ||
+        !decl.assumes.empty())
+        serr(decl.line, "a system only contains inst statements and output connections");
+    return s;
+}
+
+// The prototype's system checks (graph.System.validate), with its messages; sg::validate
+// then checks the rest of the format's well-formedness rules.
+void check_system(const sg::Design& d) {
+    const sg::System& s = d.system;
+    auto err = [&](const std::string& m) { throw Error("system " + s.name + ": " + m); };
+    std::map<std::string, const sg::Proc*> names;
+    for (auto& [iname, pname] : s.insts) {
+        const sg::Proc* p = nullptr;
+        for (auto& q : d.procs)
+            if (q.name == pname) p = &q;
+        if (!p) err("unknown process " + pname);
+        if (names.count(iname)) err("duplicate instance " + iname);
+        names[iname] = p;
+    }
+    for (auto& [iname, pname] : s.insts) {
+        const sg::Proc& pg = *names[iname];
+        for (int nid : pg.inputs) {
+            const std::string& port = pg.nodes[nid].name;
+            auto it = s.binds.find({iname, port});
+            if (it == s.binds.end()) err(iname + "." + port + " is unconnected");
+            const sg::Source& src = it->second;
+            Type sty;
+            if (src.from_input) {
+                bool found = false;
+                for (auto& [n, t] : s.inputs)
+                    if (n == src.a) { sty = t; found = true; }
+                if (!found) err("no system input " + src.a);
+            } else {
+                if (!names.count(src.a)) err("unknown instance " + src.a);
+                const sg::Proc& sp = *names[src.a];
+                int node = -1;
+                for (auto& [n, e] : sp.outs)
+                    if (n == src.b && node < 0) node = e;
+                if (node < 0) throw Error("process " + sp.name + " has no output '" + src.b + "'");
+                if (sp.nodes[node].kind != sg::NodeKind::Reg)
+                    err(iname + "." + port + " reads " + src.a + "." + src.b +
+                        ", which is not a registered output. Processes may only communicate through registers "
+                        "(spec 3.3); make " + src.b + " a reg in " + sp.name);
+                sty = sp.nodes[node].type;
+            }
+            if (!subtype(sty, pg.nodes[nid].type))
+                err(iname + "." + port + " expects " + pretty(pg.nodes[nid].type) + ", given " + pretty(sty));
+        }
+    }
+    for (auto& [oname, si, sp] : s.outputs) {
+        if (!names.count(si)) err("unknown instance " + si);
+        bool found = false;
+        for (auto& o : names[si]->outs) found |= o.first == sp;
+        if (!found) throw Error("process " + names[si]->name + " has no output '" + sp + "'");
+    }
+}
+
+}  // namespace
+
+sg::Design elaborate(const std::string& src, const std::string& top_in) {
+    Program prog = Parser(src).program();
+    Elaborator el(prog);
+    std::string top = top_in;
+    if (top.empty()) {
+        std::vector<std::string> systems, roots;
+        std::set<std::string> used;
+        for (auto& k : prog.procs.keys) {
+            auto& p = *prog.procs.get(k);
+            if (p->is_system) systems.push_back(k);
+            for (auto& in : p->insts) used.insert(in.proc);
+        }
+        if (!systems.empty()) roots = systems;
+        else
+            for (auto& k : prog.procs.keys)
+                if (!used.count(k)) roots.push_back(k);
+        if (roots.size() != 1) throw Error("say which design is the top (--top NAME)");
+        top = roots[0];
+    }
+    auto* dp = prog.procs.get(top);
+    if (!dp) throw Error("no proc or system named " + top);
+    const ProcDecl& decl = **dp;
+    sg::Design d;
+    if (decl.is_system) {
+        d.system = el.system(decl, d.procs);
+    } else {
+        d.procs.push_back(el.proc_graph(decl));
+        sg::System& s = d.system;
+        s.name = decl.name + "_sys";
+        for (auto& p : decl.inputs) s.inputs.emplace_back(p.name, el.type(p.ty));
+        s.insts.emplace_back("u", decl.name);
+        for (auto& p : decl.inputs) {
+            sg::Source src;
+            src.from_input = true;
+            src.a = p.name;
+            s.bind("u", p.name, src);
+        }
+        for (auto& p : decl.outputs) s.outputs.emplace_back(p.name, "u", p.name);
+    }
+    check_system(d);
+    sg::validate(d);
+    return d;
+}
+
+sg::Design elaborate_file(const std::string& path, const std::string& top) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw Error("cannot open " + path);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return elaborate(ss.str(), top);
+}
+
+}  // namespace strachey::front

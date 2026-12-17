@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "strachey/device.hpp"
+#include "strachey/front.hpp"
 #include "strachey/image.hpp"
 #include "strachey/reduce.hpp"
 #include "strachey/sg.hpp"
@@ -58,8 +59,12 @@ struct Session {
                          "status | dump | quit\n";
         } else if (c == "load" && w.size() == 2) {
             const std::string& p = w[1];
-            image = std::make_unique<Image>(p.size() > 3 && p.substr(p.size() - 3) == ".sg" ? compile(sg::read_file(p))
-                                                                                          : decode(read_file(p)));
+            auto ends = [&](const std::string& suf) {
+                return p.size() >= suf.size() && p.compare(p.size() - suf.size(), suf.size(), suf) == 0;
+            };
+            image = std::make_unique<Image>(ends(".strachey") ? compile(front::elaborate_file(p))
+                                            : ends(".sg")     ? compile(sg::read_file(p))
+                                                              : decode(read_file(p)));
             image_path = p;
             device_loaded = false;
             std::cout << "loaded " << p << ": system " << image->system << ", " << image->insts.size()

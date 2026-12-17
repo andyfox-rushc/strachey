@@ -136,7 +136,7 @@ Design parse(const std::string& text) {
                 src.from_input = l[3] == "in";
                 src.a = l[4];
                 if (!src.from_input) src.b = l[5];
-                s.binds[{l[1], l[2]}] = src;
+                s.bind(l[1], l[2], src);
             } else if (l[0] == "out") {
                 ctx(l.size() == 4);
                 s.outputs.emplace_back(l[1], l[2], l[3]);
@@ -191,7 +191,15 @@ std::string write(const Design& d) {
     o << "system " << s.name << "\n";
     for (auto& [name, t] : s.inputs) o << "  input " << name << " " << t.token() << "\n";
     for (auto& [i, p] : s.insts) o << "  inst " << i << " " << p << "\n";
-    for (auto& [key, src] : s.binds) {
+    // binds in the order they were made (as the front end writes them), then any others
+    std::vector<std::pair<std::string, std::string>> order;
+    std::set<std::pair<std::string, std::string>> seen;
+    for (auto& k : s.bind_order)
+        if (s.binds.count(k) && seen.insert(k).second) order.push_back(k);
+    for (auto& [k, src] : s.binds)
+        if (seen.insert(k).second) order.push_back(k);
+    for (auto& key : order) {
+        const Source& src = s.binds.at(key);
         o << "  bind " << key.first << " " << key.second;
         if (src.from_input) o << " in " << src.a << "\n";
         else o << " reg " << src.a << " " << src.b << "\n";

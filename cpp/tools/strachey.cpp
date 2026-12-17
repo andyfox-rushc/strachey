@@ -27,6 +27,7 @@
 #include "strachey/device.hpp"
 #include "strachey/image.hpp"
 #include "strachey/reduce.hpp"
+#include "strachey/front.hpp"
 #include "strachey/sg.hpp"
 #include "strachey/smt.hpp"
 
@@ -36,7 +37,8 @@ namespace {
 
 int usage() {
     std::fprintf(stderr,
-                 "usage: strachey compile x.sg -o x.sti\n"
+                 "usage: strachey compile x.strachey|x.sg [--top T] [-o x.sti]\n"
+                 "       strachey sg x.strachey|x.sg [--top T]      print the core graph\n"
                  "       strachey dump x.sti\n"
                  "       strachey decompose x.sg --inst U --by D1,D2,... [-o y.sg]\n"
                  "       strachey run x.sti [--ticks N] [--lanes N] [--seed N] [--threads N|auto] [--check] [--trace N]\n"
@@ -53,8 +55,15 @@ bool ends_with(const std::string& s, const std::string& suf) {
     return s.size() >= suf.size() && s.compare(s.size() - suf.size(), suf.size(), suf) == 0;
 }
 
+std::string g_top;   // --top for .strachey sources
+
+sg::Design design(const std::string& path) {
+    if (ends_with(path, ".strachey")) return front::elaborate_file(path, g_top);
+    return sg::read_file(path);
+}
+
 Image load(const std::string& path) {
-    if (ends_with(path, ".sg")) return compile(sg::read_file(path));
+    if (ends_with(path, ".sg") || ends_with(path, ".strachey")) return compile(design(path));
     return decode(read_file(path));
 }
 
@@ -75,6 +84,16 @@ int main(int argc, char** argv) {
         }
     }
     std::string cmd = argv[1], file = argv[2];
+    // --top T applies to any command reading a .strachey source
+    std::vector<char*> args(argv, argv + argc);
+    for (std::size_t i = 3; i + 1 < args.size(); ++i)
+        if (!std::strcmp(args[i], "--top")) {
+            g_top = args[i + 1];
+            args.erase(args.begin() + i, args.begin() + i + 2);
+            break;
+        }
+    argc = int(args.size());
+    argv = args.data();
     try {
         if (cmd == "compile") {
             std::string out;
@@ -82,7 +101,7 @@ int main(int argc, char** argv) {
                 if (!std::strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
                 else return usage();
             if (out.empty()) out = file.substr(0, file.rfind('.')) + ".sti";
-            auto bytes = encode(compile(sg::read_file(file)));
+            auto bytes = encode(compile(design(file)));
             write_file(out, bytes);
             std::printf("wrote %s (%zu bytes)\n", out.c_str(), bytes.size());
         } else if (cmd == "dump") {
@@ -199,7 +218,7 @@ int main(int argc, char** argv) {
             std::cout << im.system << ": " << smt::report(im, r);
             return r.status == smt::Result::Failed ? 3 : 0;
         } else if (cmd == "sg") {
-            std::cout << sg::write(sg::read_file(file));
+            std::cout << sg::write(design(file));
         } else {
             return usage();
         }

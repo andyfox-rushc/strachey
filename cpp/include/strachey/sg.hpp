@@ -55,6 +55,11 @@ struct System {
     std::vector<std::pair<std::string, Type>> inputs;
     std::vector<std::pair<std::string, std::string>> insts;   // instance -> proc
     std::map<std::pair<std::string, std::string>, Source> binds;   // (instance, port) -> source
+    std::vector<std::pair<std::string, std::string>> bind_order;   // the order binds are written in
+    void bind(const std::string& inst, const std::string& port, const Source& src) {
+        if (!binds.count({inst, port})) bind_order.push_back({inst, port});
+        binds[{inst, port}] = src;
+    }
     std::vector<std::tuple<std::string, std::string, std::string>> outputs;   // name, inst, port
 };
 

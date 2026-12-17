@@ -254,6 +254,7 @@ DecomposeResult decompose(const sg::Design& din, const std::string& inst, const 
     sg::System s = d.system;
     s.insts.clear();
     s.binds.clear();
+    s.bind_order.clear();
     const sg::System& old = d.system;
     std::set<std::string> used_procs;
     for (auto& [i, pn] : old.insts) {
@@ -263,7 +264,7 @@ DecomposeResult decompose(const sg::Design& din, const std::string& inst, const 
                 used_procs.insert(lanes[j].name);
                 for (int in : p.inputs) {   // lanes read exactly what u read
                     const std::string& port = p.nodes[in].name;
-                    s.binds[{lane_inst[j], port}] = old.binds.at({inst, port});
+                    s.bind(lane_inst[j], port, old.binds.at({inst, port}));
                 }
             }
             s.insts.emplace_back(inst, rec.name);
@@ -271,7 +272,7 @@ DecomposeResult decompose(const sg::Design& din, const std::string& inst, const 
             for (std::size_t o = 0; o < p.outs.size(); ++o)
                 for (std::size_t j = 0; j < moduli.size(); ++j) {
                     sg::Source src; src.from_input = false; src.a = lane_inst[j]; src.b = p.outs[o].first;
-                    s.binds[{inst, p.outs[o].first + "__mod" + std::to_string(moduli[j])}] = src;
+                    s.bind(inst, p.outs[o].first + "__mod" + std::to_string(moduli[j]), src);
                 }
             continue;
         }
@@ -286,10 +287,10 @@ DecomposeResult decompose(const sg::Design& din, const std::string& inst, const 
                 for (i64 dj : moduli) {
                     sg::Source ls; ls.from_input = false;
                     ls.a = inst + "__mod" + std::to_string(dj); ls.b = src.b;
-                    s.binds[{i, port + "__mod" + std::to_string(dj)}] = ls;
+                    s.bind(i, port + "__mod" + std::to_string(dj), ls);
                 }
             } else {
-                s.binds[{i, port}] = src;
+                s.bind(i, port, src);
             }
         }
     }
