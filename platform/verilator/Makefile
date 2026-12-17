@@ -14,6 +14,10 @@ FIRMWARE := $(ROOT)/firmware/build/firmware.hex
 # the system simulation is the AC701's configuration (platform/ac701/strachey_ac701_top.v), so the
 # prompt's transcripts, cycle counts included, are the board's
 AC701  := -GNCORES=4 -GCA=11 -GRA=11 -GJA=11 -GSA=11 -GOA=10 -GHA=10 -GAA=8 -GTA=8 -GXA=8 -GCLK_HZ=80000000 -GRAM_WORDS=65536
+# M6: the other boards' configurations (their tops in platform/de10nano and platform/gowin): the
+# DE10-Nano's full system, and the Tang Primer 20K's engine (no room for the monitor's RAM)
+DE10   := -GNCORES=1 -GCA=11 -GRA=11 -GJA=11 -GSA=11 -GOA=10 -GHA=10 -GAA=8 -GTA=8 -GXA=8 -GNBG=2 -GCLK_HZ=50000000 -GRAM_WORDS=65536
+TANG   := -GNCORES=1 -GCA=9 -GRA=9 -GJA=9 -GSA=9 -GOA=8 -GHA=8 -GAA=6 -GTA=6 -GXA=5 -GNBG=1 -GDIVB=1
 LIB    := $(ROOT)/cpp/build/libstrachey.a
 VFLAGS := -O3 --x-assign fast --x-initial fast -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
           -I$(RTL)/engine --cc --exe --build -j 4
@@ -21,7 +25,8 @@ CFLAGS := -std=c++20 -O2 -I$(ROOT)/cpp/include
 BUILD  := build
 $(shell mkdir -p build)
 
-all: $(BUILD)/engine_sim_1 $(BUILD)/engine_sim_2 $(BUILD)/engine_sim_4 $(BUILD)/uart_sim $(BUILD)/div_test
+all: $(BUILD)/engine_sim_1 $(BUILD)/engine_sim_2 $(BUILD)/engine_sim_4 $(BUILD)/uart_sim $(BUILD)/div_test $(BUILD)/div_test_b1 $(BUILD)/div_test_b2 \
+     $(BUILD)/engine_sim_tang20k
 
 $(LIB):
 	$(MAKE) -C $(ROOT)/cpp
@@ -43,14 +48,37 @@ $(BUILD)/uart_sim: uart_sim.cpp $(SYSTEM) $(RTL)/engine/strachey_engine_defs.vh 
 	  -CFLAGS "-O2 -std=c++17" -o uart_sim $(SYSTEM) $(abspath uart_sim.cpp)
 	cp $(BUILD)/obj_uart/uart_sim $@
 
+$(BUILD)/uart_sim_de10nano: uart_sim.cpp $(SYSTEM) $(RTL)/engine/strachey_engine_defs.vh $(FIRMWARE)
+	verilator $(VFLAGS) $(DE10) -GCLKS_PER_BIT=16 -GMONITOR=1 -GFIRMWARE='"$(FIRMWARE)"' \
+	  -MAKEFLAGS "CFG_CXXFLAGS_STD_NEWEST=-std=c++17 OBJCACHE=" \
+	  --top-module strachey_engine_system --Mdir $(BUILD)/obj_uart_de10nano \
+	  -CFLAGS "-O2 -std=c++17" -o uart_sim $(SYSTEM) $(abspath uart_sim.cpp)
+	cp $(BUILD)/obj_uart_de10nano/uart_sim $@
+
+$(BUILD)/engine_sim_tang20k: engine_sim.cpp $(ENGINE) $(LIB) $(RTL)/engine/strachey_engine_defs.vh
+	rm -f $(BUILD)/obj_tang20k/engine_sim
+	verilator $(VFLAGS) $(TANG) --top-module strachey_engine --Mdir $(BUILD)/obj_tang20k \
+	  -MAKEFLAGS "CFG_CXXFLAGS_STD_NEWEST=-std=c++20 OBJCACHE=" \
+	  -CFLAGS "$(CFLAGS)" -LDFLAGS "$(LIB) -pthread" -o engine_sim $(ENGINE) $(abspath engine_sim.cpp)
+	cp $(BUILD)/obj_tang20k/engine_sim $@
+
+boards: $(BUILD)/uart_sim_de10nano $(BUILD)/engine_sim_tang20k
+
 # the engine's divider alone, against 128-bit integer arithmetic (tests/m4)
 $(BUILD)/div_test: div_test.cpp $(RTL)/engine/strachey_div.v
 	verilator $(VFLAGS) --top-module strachey_div --Mdir $(BUILD)/obj_div \
 	  -MAKEFLAGS "CFG_CXXFLAGS_STD_NEWEST=-std=c++20 OBJCACHE=" \
 	  -CFLAGS "$(CFLAGS)" -o div_test $(RTL)/engine/strachey_div.v $(abspath div_test.cpp)
 	cp $(BUILD)/obj_div/div_test $@
+# the same at the narrower radixes a small FPGA uses (DIVB = 1, 2)
+$(BUILD)/div_test_b%: div_test.cpp $(RTL)/engine/strachey_div.v
+	verilator $(VFLAGS) --top-module strachey_div -GB=$* --Mdir $(BUILD)/obj_div_b$* \
+	  -MAKEFLAGS "CFG_CXXFLAGS_STD_NEWEST=-std=c++20 OBJCACHE=" \
+	  -CFLAGS "$(CFLAGS)" -o div_test $(RTL)/engine/strachey_div.v $(abspath div_test.cpp)
+	cp $(BUILD)/obj_div_b$*/div_test $@
 
 clean:
 	rm -rf $(BUILD)
 
+.PHONY: boards
 .PHONY: all clean FORCE

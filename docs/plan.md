@@ -23,7 +23,7 @@ Every piece of work in this plan serves one clause of that sentence. Work that s
 | host | **C++20**, one toolchain (`libstrachey`): front end, reducer, graph executor, REPL, driver. The Python v0.1 code is kept as a test oracle until it is superseded. |
 | link and driver | The AC701's **CP2103 USB-UART** first; transports are pluggable (FMC USB, Ethernet, PCIe later). A **user-space** C++ driver; no kernel module. |
 | prompt | A small portable **RISC-V monitor** on the FPGA gives the `strachey>` prompt over the link. The host REPL uses the same command language. |
-| boards | AC701 (Artix-7 XC7A200T). Altera and Gowin boards: **open** (which ones?). Until known, the second platform is synthesis plus simulation. |
+| boards | AC701 (Artix-7 XC7A200T); Terasic DE10-Nano (Cyclone V) and Sipeed Tang Primer 20K (Gowin GW2A-18), chosen for M6 on 2026-12-17. |
 
 ## Starting point (verified 2026-12-16)
 
@@ -244,6 +244,14 @@ One design carries everything: the `Mod[1001]` multiply–accumulate, written on
 - Real boards for one Altera and one Gowin family (which boards is open), each with a platform layer only.
 - Transports beyond the UART where a board offers them (FMC USB, Ethernet).
 - **Accept:** the M1–M5 images and transcripts run **unchanged** on three vendors' FPGAs with identical checksums.
+- **Status (2026-12-17): in simulation for both boards; the bitstreams are not done.** The boards are a Terasic **DE10-Nano** (Cyclone V 5CSEBA6) and a Sipeed **Tang Primer 20K** (GW2A-18). Neither is attached yet. The flows are open source: Yosys, nextpnr-himbaechel with apicula for Gowin, and nextpnr-mistral for Cyclone V. No vendor tool is installed.
+  - *Platform layers.* `platform/de10nano` (top, QSF pins, Makefile: synth, pnr, rbf, program) and `platform/gowin` (top, `tang20k.cst`, Makefile: pnr, fs, program). Each has only a clock, a reset, pins and sizes. The DE10-Nano's USB-UART belongs to the ARM side, so the FPGA's serial line is on GPIO_0 for a 3.3 V adapter. Pins are from the boards' documentation and should be checked before the first run.
+  - *Engine parameters for small FPGAs* (the same images; only speed changes): `NBG` background units (DE10-Nano 2, Tang 1) and `DIVB`, the dividers' quotient bits per step (4 everywhere but the Tang, which takes 1). Below radix 16 the divider skips leading zero digits 16 bits at a time, instead of using a 128-bit priority encoder and barrel shifter, about 330 LUTs against 2,300 (`div_test_b1`, `_b2`: 200,000 divisions agree). Two cleanups help every board. `strachey_alu` held a second copy of every one-cycle operator, which the core never sends it. And the controller's counts and indexes were 64 bits wide, though the loaders bound them by 2^16; they are now 24 bits.
+  - *Acceptance in simulation* (`make m6`, `tests/m6/run.sh`). Each board is its Verilator model with its top's exact parameters. **DE10-Nano:** M2's whole prompt session (93 commands) gives M2's transcript, once 61 of its 570 lines are masked. These hold the core count, clock, placement, cycles and times (`tests/m6/boardnorm.sed`); every checksum, failure, certificate and value is compared as it is. 21 of 23 images give the host's checksum over the host link. histogram is refused, as on the AC701 build: it needs 4,025 state words against 2,048. **Tang Primer 20K:** 17 of 23 images agree, and 6 are refused at load time as too large (crc_bits' 690 locals, histogram's state, the tables of three M5-optimised images). No image gives a wrong answer anywhere. `make m4` fuzzes the Tang configuration as well (354 programs, 34 too large).
+  - *Bitstreams: not yet.*
+    - **Tang Primer 20K:** one core with the host link is about 16,700 LUTs, 3,560 ALU cells and 260 distributed RAMs. ALUs and LUTs share the GW2A-18's 20,736 slots, so it does not place. It would also not hold the monitor's 256 KiB (46 block RAMs, about 100 KiB). The 64-bit engine wants a larger Gowin part: the GW5AST-138 (Tang Mega 138K), which apicula supports, takes the full two-core system with the monitor at about 64,000 LUTs. Only its pin constraints are missing.
+    - **DE10-Nano:** one core with the monitor synthesises to about 22,000 ALUTs (26%) and 449 of 553 M10K. nextpnr-mistral places no DSP blocks, so the multipliers are built from logic, and its router did not converge (about 13,000 overused wires after 16 iterations). Quartus Prime Lite, which is free, supports this device and would build it from the same sources and QSF.
+  - *Not yet done:* the bitstreams (above), runs on the boards, and transports beyond the UART.
 
 ### M7: HDL front end
 - Verilog through Yosys (`proc; opt; write_json`) and VHDL through ghdl-yosys-plugin → FCore with `Bits[n]`, then range recovery and re-representation (abstract or symbolic).
@@ -277,5 +285,4 @@ Within M1, the work proceeds in parallel along three tracks: Lean (formal), C++ 
 
 ## Open items
 
-- Which Altera and Gowin boards are available (needed for M6; M1 uses synthesis plus simulation).
 - A copy of Loewenstein and Fox, "Closing the Semantic Gap" (1988), to read before the M0 spec is written.

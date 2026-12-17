@@ -5,6 +5,8 @@
 // synchroniser and pins. The engine RTL and the .sti images are the same as on every FPGA.
 module strachey_gowin_top #(
     parameter NCORES = 1,
+    parameter NBG = 1,             // one background unit and radix-2 dividers: the GW2A-18 is small
+    parameter DIVB = 1,
     parameter CLK_HZ = 27000000,
     parameter BAUD = 115200
 ) (
@@ -22,7 +24,7 @@ module strachey_gowin_top #(
 
     wire busy, failed, activity;
     strachey_engine_system #(.NCORES(NCORES), .CLKS_PER_BIT(CLK_HZ / BAUD),
-                             .CA(9), .RA(9), .JA(9), .SA(9), .OA(8), .HA(8), .AA(6), .TA(6), .XA(6)) sys (
+                             .CA(9), .RA(9), .JA(9), .SA(9), .OA(8), .HA(8), .AA(6), .TA(6), .XA(5), .NBG(NBG), .DIVB(DIVB)) sys (
         .clk(clk), .rst(rst), .uart_rxd(uart_rx), .uart_txd(uart_tx),
         .busy(busy), .failed(failed), .activity(activity));
 

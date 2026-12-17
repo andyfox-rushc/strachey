@@ -171,13 +171,16 @@ def main():
     ap.add_argument("--count", type=int, default=200)
     ap.add_argument("--mem-count", type=int, default=0, help="programs with memories, after the others")
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--cores", type=int, nargs="*", default=[1])
+    # a core count (engine_sim_N), or a board's configuration (engine_sim_tang20k: smaller
+    # memories, so a program the board cannot hold is refused, and that is counted, not failed)
+    ap.add_argument("--cores", nargs="*", default=["1"])
     ap.add_argument("--keep")
     a = ap.parse_args()
     tmp = a.keep or tempfile.mkdtemp()
     os.makedirs(tmp, exist_ok=True)
     ran = {"lang": 0, "wide": 0, "mem": 0}
     bad = 0
+    refused = 0
     jobs = [("wide" if k % 2 else "lang", k) for k in range(a.count)] + \
            [("mem", a.count + k) for k in range(a.mem_count)]
     for kind, k in jobs:
@@ -201,6 +204,9 @@ def main():
         ok = True
         for c in a.cores:
             got = run([os.path.join(a.sim, f"engine_sim_{c}"), sti] + args)
+            if not c.isdigit() and "does not fit this engine" in got:
+                refused += 1
+                continue
             if got != want:
                 ok = False
                 bad += 1
@@ -211,7 +217,8 @@ def main():
             os.remove(path)
             os.remove(sti)
     print(f"engine fuzz: {ran['lang'] + ran['wide'] + ran['mem']} programs ({ran['lang']} from the language fuzz, "
-          f"{ran['wide']} wide-arithmetic, {ran['mem']} with memories) on {a.cores} core(s): "
+          f"{ran['wide']} wide-arithmetic, {ran['mem']} with memories) on {', '.join(a.cores)}"
+          f"{'' if all(c.isdigit() for c in a.cores) else f' ({refused} too large for a board, refused)'}: "
           f"{'all agree' if not bad else f'{bad} differ'}")
     return 1 if bad else 0
 

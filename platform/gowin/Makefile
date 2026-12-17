@@ -1,6 +1,8 @@
-# Gowin platform layer (second vendor, M1: synthesis and simulation; place-and-route needs a
-# board and the Gowin or Apicula toolchain).
+# Gowin platform layer: the Sipeed Tang Primer 20K (GW2A-LV18PG256C8/I7; pins in tang20k.cst).
 #   make synth    Yosys synth_gowin of the board top: build/top.json, utilization in build/top_stat.txt
+#   make pnr      nextpnr-himbaechel (OSS CAD Suite): placement, routing, timing -> build/pnr/pnr.log
+#   make fs       the bitstream, build/pnr/strachey_tang20k.fs (apicula's gowin_pack)
+#   make program  load it into the FPGA (openFPGALoader)
 #   make netsim   Yosys synth_gowin of the engine alone -> gate netlist -> Verilator with Gowin
 #                 cell models, driven by the same engine_sim harness: build/engine_netsim
 ROOT   := $(abspath ../..)
@@ -12,8 +14,10 @@ SYSTEM := $(RTL)/strachey_engine_system.v $(RTL)/link/strachey_uart.v $(RTL)/lin
 CELLS  := $(shell yosys-config --datdir)/gowin/cells_sim.v
 LIB    := $(ROOT)/cpp/build/libstrachey.a
 SIZES  := -set NCORES 1 -set CA 9 -set RA 9 -set JA 9 -set SA 9 -set OA 8 -set HA 8 -set AA 6 -set TA 6 -set XA 6
+TOOLS  ?= $(HOME)/tools/oss-cad-suite/bin
+FREQ   ?= 27
 BUILD  := build
-$(shell mkdir -p build)
+$(shell mkdir -p build/pnr)
 
 all: synth netsim
 
@@ -40,4 +44,19 @@ $(BUILD)/engine_netsim: $(BUILD)/engine_net.v bsram_sim.v $(ROOT)/platform/veril
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all synth netsim clean
+pnr: $(BUILD)/pnr/routed.json
+$(BUILD)/pnr/top.json: strachey_gowin_top.v $(SYSTEM) Makefile
+	$(TOOLS)/yosys -q -l $(BUILD)/pnr/synth.log -p "read_verilog -I$(RTL)/engine $(SYSTEM) strachey_gowin_top.v; \
+	  synth_gowin -family gw2a -top strachey_gowin_top -json $@"
+$(BUILD)/pnr/routed.json: $(BUILD)/pnr/top.json tang20k.cst
+	$(TOOLS)/nextpnr-himbaechel --json $< --write $@ --device GW2A-LV18PG256C8/I7 --vopt family=GW2A-18 \
+	  --vopt cst=tang20k.cst --freq $(FREQ) -l $(BUILD)/pnr/pnr.log
+
+fs: $(BUILD)/pnr/strachey_tang20k.fs
+$(BUILD)/pnr/strachey_tang20k.fs: $(BUILD)/pnr/routed.json
+	$(TOOLS)/gowin_pack -d GW2A-18 -o $@ $<
+
+program: $(BUILD)/pnr/strachey_tang20k.fs
+	$(TOOLS)/openFPGALoader -b tangprimer20k $<
+
+.PHONY: all synth netsim pnr fs program clean

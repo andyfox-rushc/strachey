@@ -17,7 +17,8 @@
 module strachey_bgunit #(
     parameter J = 0,
     parameter NBG = 1,
-    parameter XA = 8
+    parameter XA = 8,
+    parameter DIVB = 4                      // divider: quotient bits per step
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -77,12 +78,15 @@ module strachey_bgunit #(
     reg          h_go;  reg [63:0] h_a, h_b;  wire h_done;  wire [63:0] h_y;
     strachey_hash hash (.clk(clk), .rst(rst), .start(h_go), .a(h_a), .b(h_b), .done(h_done), .y(h_y));
     reg          d_go;  reg [63:0] d_n, d_d;  wire d_done;  wire [127:0] d_q;  wire [63:0] d_r;
-    strachey_div sdiv (.clk(clk), .rst(rst), .start(d_go), .n({64'd0, d_n}), .d(d_d), .done(d_done), .q(d_q), .r(d_r));
+    strachey_div #(.B(DIVB)) sdiv (.clk(clk), .rst(rst), .start(d_go), .n({64'd0, d_n}), .d(d_d), .done(d_done), .q(d_q), .r(d_r));
 
     localparam [3:0] S_IDLE = 0, S_L0 = 1, S_L1 = 2, S_L2 = 3, S_F0 = 4, S_F1 = 5, S_F2 = 6, S_F3 = 7,
                      S_P0 = 8, S_P1 = 9, S_P2 = 10, S_P3 = 11, S_P4 = 12;
     reg [3:0]  s;
-    reg [63:0] k;                             // J + NBG * m: input k, output k - R
+    // k <= 2^XA + NBG: the port counts nin, nout are at most 2^XA (the loaders check it)
+    localparam KW = XA + 2;
+    reg [KW-1:0] k;                           // J + NBG * m: input k, output k - R
+    wire [KW-1:0] nin_k = nin[KW-1:0], nout_k = nout[KW-1:0];
     reg [MA:0] m;
     reg        pref;
     assign idle = (s == S_IDLE);
@@ -97,19 +101,19 @@ module strachey_bgunit #(
             s <= do_lane ? S_L0 : do_fold ? S_F0 : do_pref ? S_P0 : S_IDLE;
         end
         // ---- the lane's tables
-        S_L0: if (k >= nin && k >= nout + R) s <= S_IDLE;
-              else begin h_a <= k; h_b <= lane; h_go <= 1'b1; s <= S_L1; end
+        S_L0: if (k >= nin_k && k >= nout_k + R) s <= S_IDLE;
+              else begin h_a <= {{(64-KW){1'b0}}, k}; h_b <= lane; h_go <= 1'b1; s <= S_L1; end
         S_L1: if (h_done) begin
-            lin_we <= (k < nin); t_wa <= m; t_wd <= h_y;
-            h_a <= k - R; h_b <= lane ^ 64'h5157; h_go <= 1'b1; s <= S_L2;
+            lin_we <= (k < nin_k); t_wa <= m; t_wd <= h_y;
+            h_a <= {{(64-KW){1'b0}}, k - R[KW-1:0]}; h_b <= lane ^ 64'h5157; h_go <= 1'b1; s <= S_L2;
         end
         S_L2: if (h_done) begin
-            lout_we <= (k >= R && k < nout + R); t_wa <= m; t_wd <= h_y;
+            lout_we <= (k >= R && k < nout_k + R); t_wa <= m; t_wd <= h_y;
             k <= k + NBG; m <= m + 1'b1; s <= S_L0;
         end
         // ---- fold the outputs of tick ft (table reads are registered: an address set in one
         // state is read at the end of the next)
-        S_F0: if (k >= nout + R) begin k <= J; m <= {(MA+1){1'b0}}; s <= pref ? S_P0 : S_IDLE; end
+        S_F0: if (k >= nout_k + R) begin k <= J; m <= {(MA+1){1'b0}}; s <= pref ? S_P0 : S_IDLE; end
               else if (k < R) begin k <= k + NBG; m <= m + 1'b1; end     // no output k - R < 0
               else begin xa <= m; s <= S_F1; end
         S_F1: s <= S_F2;
@@ -119,7 +123,7 @@ module strachey_bgunit #(
             k <= k + NBG; m <= m + 1'b1; s <= S_F0;
         end
         // ---- draw the stimulus of tick pt
-        S_P0: if (k >= nin) s <= S_IDLE;
+        S_P0: if (k >= nin_k) s <= S_IDLE;
               else begin xa <= m; s <= S_P1; end
         S_P1: s <= S_P2;
         S_P2: begin h_a <= seed; h_b <= pt ^ lin_q; h_go <= 1'b1; s <= S_P3; end

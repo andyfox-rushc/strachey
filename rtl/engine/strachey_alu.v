@@ -2,10 +2,13 @@
 // cpp/include/strachey/core.hpp `apply`.
 //
 // x, y, z are the operands (sign-extended 60-bit values); lo, hi the result type's range.
-// Most operators take one cycle. mul and mmul use a pipelined 64x64 multiplier; div, mod,
-// mmul and (out-of-range) wrap use the sequential divider.
+// Only the operators that take more than one cycle are here; strachey_core evaluates the rest
+// in its execute stage. mul and mmul use a pipelined 64x64 multiplier; div, mod, mmul and
+// (out-of-range) wrap use the sequential divider. nfail is kept for the interface and is 0.
 `include "strachey_engine_defs.vh"
-module strachey_alu (
+module strachey_alu #(
+    parameter DIVB = 4     // divider: quotient bits per step
+) (
     input  wire        clk,
     input  wire        rst,
     input  wire        start,
@@ -36,7 +39,7 @@ module strachey_alu (
     wire         ddone;
     wire [127:0] dq;
     wire [63:0]  dr;
-    strachey_div div (.clk(clk), .rst(rst), .start(dstart), .n(dn), .d(dd), .done(ddone), .q(dq), .r(dr));
+    strachey_div #(.B(DIVB)) div (.clk(clk), .rst(rst), .start(dstart), .n(dn), .d(dd), .done(ddone), .q(dq), .r(dr));
 
     // ---------------------------------------------------------------- control
     localparam S_IDLE = 3'd0, S_MUL = 3'd1, S_DIV = 3'd2, S_MMULP = 3'd3;
@@ -46,15 +49,12 @@ module strachey_alu (
     reg [63:0] xr, yr, lor, mr, wd;   // wd: x - lo for wrap
     reg        xneg, yneg;
 
-    wire signed [63:0] sx = x, sy = y, slo = lo, shi = hi;
     wire [63:0] m     = hi + 64'd1;            // modulus of a Mod type (lo = 0)
     wire [63:0] span  = hi - lo + 64'd1;       // cardinality of an Int range
     wire [63:0] d_wr  = x - lo;
     wire signed [63:0] sd_wr = d_wr;
-    wire [63:0] ax    = x[63] ? -x : x;
+    wire [63:0] ax    = x[63] ? -x : x;          // |x|, |y| for div and mod
     wire [63:0] ay    = y[63] ? -y : y;
-    wire [63:0] s_add = x + y;
-    wire [63:0] s_sub = x - y;
 
     always @(posedge clk) begin
         done   <= 1'b0;
@@ -66,32 +66,8 @@ module strachey_alu (
         S_IDLE: if (start) begin
             opr <= op; xr <= x; yr <= y; lor <= lo; mr <= m;
             xneg <= x[63]; yneg <= y[63];
+            // the core evaluates every one-cycle operator itself; only these reach the unit
             case (op)
-            `P_ADD:  begin v <= s_add; done <= 1'b1; end
-            `P_SUB:  begin v <= s_sub; done <= 1'b1; end
-            `P_MIN:  begin v <= (sx < sy) ? x : y; done <= 1'b1; end
-            `P_MAX:  begin v <= (sx > sy) ? x : y; done <= 1'b1; end
-            `P_EQ:   begin v <= {63'd0, x == y}; done <= 1'b1; end
-            `P_NE:   begin v <= {63'd0, x != y}; done <= 1'b1; end
-            `P_LT:   begin v <= {63'd0, sx < sy}; done <= 1'b1; end
-            `P_LE:   begin v <= {63'd0, sx <= sy}; done <= 1'b1; end
-            `P_AND:  begin v <= x & y; done <= 1'b1; end
-            `P_OR:   begin v <= x | y; done <= 1'b1; end
-            `P_XOR:  begin v <= x ^ y; done <= 1'b1; end
-            `P_MADD: begin v <= (s_add >= m) ? s_add - m : s_add; done <= 1'b1; end
-            `P_MSUB: begin v <= s_sub[63] ? s_sub + m : s_sub; done <= 1'b1; end
-            `P_NEG:  begin v <= -x; done <= 1'b1; end
-            `P_ABS:  begin v <= ax; done <= 1'b1; end
-            `P_NOT:  begin v <= 64'd1 - x; done <= 1'b1; end
-            `P_VAL:  begin v <= x; done <= 1'b1; end
-            `P_MNEG: begin v <= (x == 64'd0) ? 64'd0 : m - x; done <= 1'b1; end
-            `P_SAT:  begin v <= (sx < slo) ? lo : (sx > shi) ? hi : x; done <= 1'b1; end
-            `P_MUX:  begin v <= (x != 64'd0) ? y : z; done <= 1'b1; end
-            `P_NARROW: begin
-                v <= (sx < slo) ? lo : (sx > shi) ? hi : x;
-                nfail <= ((sx < slo) || (sx > shi)) && (y != 64'd0);
-                done <= 1'b1;
-            end
             `P_WRAP:
                 if (!sd_wr[63] && d_wr < span) begin v <= x; done <= 1'b1; end   // already in range
                 else begin

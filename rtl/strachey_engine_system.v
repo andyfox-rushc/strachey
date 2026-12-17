@@ -13,7 +13,9 @@ module strachey_engine_system #(
     parameter RAM_WORDS = 65536,
     parameter CLK_HZ = 80000000,
     parameter CA = 12, parameter RA = 12, parameter TA = 8, parameter JA = 12,
-    parameter SA = 12, parameter OA = 10, parameter HA = 10, parameter AA = 8, parameter XA = 8
+    parameter SA = 12, parameter OA = 10, parameter HA = 10, parameter AA = 8, parameter XA = 8,
+    parameter NBG = 4,                // background units; DIVB: dividers' quotient bits per step
+    parameter DIVB = 4
 ) (
     input  wire clk,
     input  wire rst,
@@ -56,7 +58,7 @@ module strachey_engine_system #(
         .e_we(e_we), .e_addr(e_addr), .e_wdata(e_wdata), .e_rdata(e_rdata), .host_writes(host_writes));
 
     strachey_engine #(.NCORES(NCORES), .CA(CA), .RA(RA), .TA(TA), .JA(JA), .SA(SA), .OA(OA),
-                      .HA(HA), .AA(AA), .XA(XA)) engine (
+                      .HA(HA), .AA(AA), .XA(XA), .NBG(NBG), .DIVB(DIVB)) engine (
         .clk(clk), .rst(rst), .host_we(e_we), .host_addr(e_addr), .host_wdata(e_wdata),
         .host_rdata(e_rdata), .busy(busy), .failed(failed));
 

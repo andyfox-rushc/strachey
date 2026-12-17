@@ -7,7 +7,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 B=$ROOT/cpp/build/strachey
-SIM=$ROOT/platform/verilator/build/uart_sim
+SIM=${STRACHEY_UART_SIM:-$ROOT/platform/verilator/build/uart_sim}   # M6 runs other boards' systems
 HERE=$ROOT/tests/m2
 T=$(mktemp -d)
 SIM_PID=
@@ -38,6 +38,7 @@ SIM_PID=$!
 for _ in $(seq 50); do grep -q '^PTY' "$T/sim.log" 2>/dev/null && break; sleep 0.1; done
 PTY=$(awk '/^PTY/{print $2}' "$T/sim.log")
 "$B" script "$T/prompt.cmds" --device "$PTY" > "$T/sim.txt" || { echo "simulator log:"; cat "$T/sim.log"; exit 1; }
+if [ -n "${STRACHEY_KEEP:-}" ]; then cp "$T/sim.txt" "$STRACHEY_KEEP"; exit 0; fi   # M6 compares it itself
 if [ "${STRACHEY_UPDATE:-}" = 1 ]; then norm < "$T/sim.txt" > "$HERE/prompt.expected"; echo "  updated prompt.expected"; fi
 check verilator "$T/sim.txt"
 if [ -n "${STRACHEY_DEVICE:-}" ]; then

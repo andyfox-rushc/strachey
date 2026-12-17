@@ -52,7 +52,8 @@ module strachey_core #(
     parameter SA = 12,     // state words:           2^SA (system inputs + registers)
     parameter OA = 10,     // output slots:          2^OA
     parameter HA = 10,     // locals per template:   2^HA
-    parameter AA = 8       // arguments per process: 2^AA
+    parameter AA = 8,      // arguments per process: 2^AA
+    parameter DIVB = 4     // divider: quotient bits per step (4, or 1-2 on a small FPGA)
 ) (
     input  wire          clk,
     input  wire          rst,
@@ -275,7 +276,7 @@ module strachey_core #(
     reg  [63:0] ax, ay, az, alo, ahi;
     wire        alu_done, alu_nfail;
     wire [63:0] alu_v;
-    strachey_alu alu (.clk(clk), .rst(rst), .start(alu_go), .op(alu_op), .x(ax), .y(ay), .z(az),
+    strachey_alu #(.DIVB(DIVB)) alu (.clk(clk), .rst(rst), .start(alu_go), .op(alu_op), .x(ax), .y(ay), .z(az),
                       .lo(alo), .hi(ahi), .done(alu_done), .v(alu_v), .nfail(alu_nfail));
 
     // E2 finishes its node this cycle: a fast operator, a non-PRI node, a wrap in range (second

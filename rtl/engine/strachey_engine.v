@@ -30,7 +30,8 @@ module strachey_engine #(
     parameter CA = 12, parameter RA = 12, parameter TA = 8, parameter JA = 12,
     parameter SA = 12, parameter OA = 10, parameter HA = 10, parameter AA = 8,
     parameter XA = 8,     // system inputs and outputs: 2^XA
-    parameter NBG = 4     // background units (stimulus and checksum), a power of two
+    parameter NBG = 4,    // background units (stimulus and checksum), a power of two
+    parameter DIVB = 4    // dividers: quotient bits per step (a small FPGA takes 1 or 2)
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -45,7 +46,11 @@ module strachey_engine #(
     localparam [7:0] CA8 = CA, RA8 = RA, TA8 = TA, JA8 = JA, SA8 = SA, OA8 = OA, HA8 = HA, AA8 = AA, XA8 = XA;
 
     // ------------------------------------------------------------ registers
-    reg [63:0] ticks, lanes, seed, nstate, nin, nout, nmem;
+    // counts and indexes of state words and ports are at most 2^16 (the loaders check it), so they
+    // are IW bits wide: 64-bit compares and adders there cost a small FPGA thousands of LUTs
+    localparam IW = 24;
+    reg [63:0] ticks, lanes, seed;
+    reg [IW-1:0] nstate, nin, nout, nmem;
     reg [63:0] checksum, tick, lane, cycles;
     reg [63:0] f_tick, f_lane, f_info, f_value;
     reg        running, done_flag;
@@ -119,7 +124,7 @@ module strachey_engine #(
     end endgenerate
 
     generate for (g = 0; g < NCORES; g = g + 1) begin : core
-        strachey_core #(.CA(CA), .RA(RA), .TA(TA), .JA(JA), .SA(SA), .OA(OA), .HA(HA), .AA(AA)) u (
+        strachey_core #(.CA(CA), .RA(RA), .TA(TA), .JA(JA), .SA(SA), .OA(OA), .HA(HA), .AA(AA), .DIVB(DIVB)) u (
             .clk(clk), .rst(rst),
             .we(c_we & c_wmask[g]), .wsel(c_wsel), .waddr(c_waddr), .wdata(c_wdata),
             .rd_en(k_en[g]),
@@ -165,9 +170,9 @@ module strachey_engine #(
     end
     wire [XA-1:0] sb_m_a = sb_ra >> LB;
     generate for (g = 0; g < NBG; g = g + 1) begin : bgu
-        strachey_bgunit #(.J(g), .NBG(NBG), .XA(XA)) u (
+        strachey_bgunit #(.J(g), .NBG(NBG), .XA(XA), .DIVB(DIVB)) u (
             .clk(clk), .rst(rst), .start(b_go), .do_lane(b_lane), .do_fold(b_fold), .do_pref(b_pref),
-            .lane(lane), .ft(b_ft), .pt(b_pt), .seed(seed), .nin(nin), .nout(nout),
+            .lane(lane), .ft(b_ft), .pt(b_pt), .seed(seed), .nin({{(64-IW){1'b0}}, nin}), .nout({{(64-IW){1'b0}}, nout}),
             .lo_we(host_we && region == 4'd9 && !off[0]), .cd_we(host_we && region == 4'd9 && off[0]),
             .w_k(off[XA:1]), .w_d(host_wdata),
             .ov_we(ov_we), .ov_k(ov_wa), .ov_d(ov_d),
@@ -189,18 +194,17 @@ module strachey_engine #(
                      E_OUT = 12, E_OUT1 = 13, E_COPY = 15, E_NEXT = 16, E_FAIL = 17,
                      E_FREC = 19, E_FSCAN = 20, E_DRAIN = 22, E_FWAIT = 23;
     reg [4:0]  es;
-    reg [63:0] i;          // loop index
-    reg [63:0] tmp;
+    reg [IW-1:0] i;        // loop index
     // the copies between ticks are streamed, one word a cycle: an address issued in cycle c
     // (index i) gives its data in cycle c+2 (c+4 for outputs, two reads in a row)
     reg [3:0]    sq_v;                   // bit k: a word was issued k+1 cycles ago
-    reg [63:0]   sq_a1, sq_a2, sq_a3, sq_a4;
+    reg [IW-1:0] sq_a1, sq_a2, sq_a3, sq_a4;
     // after a tick, one pass copies the outputs out (index i, sq_*) and, at the same time,
     // writes the state (index j, sc_*): the next tick's stimulus into the inputs, and each
     // register's next value from its owner
-    reg [63:0]   j;
+    reg [IW-1:0] j;
     reg [1:0]    sc_v;
-    reg [63:0]   sc_a1, sc_a2;
+    reg [IW-1:0] sc_a1, sc_a2;
     reg          cp_in;                  // this pass copies the next tick's inputs
     reg [CB-1:0] own_p1, own_p2;
     // The core with the first failure (lowest instance id; the lowest core on a tie) is found
@@ -235,7 +239,7 @@ module strachey_engine #(
         if (running) cycles <= cycles + 1'b1;
         if (rst) begin
             es <= E_IDLE; running <= 1'b0; done_flag <= 1'b0; failed <= 1'b0; hold <= 1'b0; stop_req <= 1'b0;
-            fold_pend <= 1'b0; sq_v <= 4'd0; sc_v <= 2'd0; nmem <= 64'd0;
+            fold_pend <= 1'b0; sq_v <= 4'd0; sc_v <= 2'd0; nmem <= {IW{1'b0}};
             tick <= 64'd0; lane <= 64'd0; checksum <= 64'd0;
         end else case (es)
         E_IDLE:
@@ -246,7 +250,7 @@ module strachey_engine #(
                     tick <= 64'd0; lane <= 64'd0; checksum <= 64'd0;
                     i <= nin; es <= E_INIT;
                 end else begin                   // continue from the current state and tick
-                    i <= 64'd0; es <= E_LANE;
+                    i <= {IW{1'b0}}; es <= E_LANE;
                 end
             end
         // ---- state := initial values (registers and memory areas; inputs are drawn each tick)
@@ -256,7 +260,7 @@ module strachey_engine #(
             if (sq_v[1]) begin
                 c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, sq_a2[SA-1:0]}; c_wdata <= init_q; c_wmask <= {NCORES{1'b1}};
             end
-            if (i >= nstate + nmem && sq_v[1:0] == 2'b00) begin sq_v <= 4'd0; i <= 64'd0; es <= E_LANE; end
+            if (i >= nstate + nmem && sq_v[1:0] == 2'b00) begin sq_v <= 4'd0; i <= {IW{1'b0}}; es <= E_LANE; end
         end
         // ---- the lane's tables: H(k, lane) and H(k, lane ^ 5157h), in the units (which are idle)
         E_LANE: begin b_go <= 1'b1; b_lane <= 1'b1; b_fold <= 1'b0; b_pref <= 1'b0; es <= E_LANEW; end
@@ -266,7 +270,7 @@ module strachey_engine #(
             es <= E_SYNC;
         end
         // ---- before a tick: the unit has drawn its stimulus; copy it into the state
-        E_SYNC: if (b_idle) begin i <= 64'd0; es <= hold ? E_GO : E_COPY; end
+        E_SYNC: if (b_idle) begin i <= {IW{1'b0}}; es <= hold ? E_GO : E_COPY; end
         E_COPY: begin
             if (i < nin) begin sb_ra <= i[XA-1:0]; i <= i + 1'b1; end
             sq_v <= {sq_v[2:0], i < nin}; sq_a1 <= i; sq_a2 <= sq_a1;
@@ -287,7 +291,7 @@ module strachey_engine #(
         E_RUN: if (all_done) begin
             if (any_fail) es <= E_FWAIT;
             else es <= E_OUT;
-            i <= 64'd0;
+            i <= {IW{1'b0}};
         end
         E_FWAIT: if (b_idle) begin fs <= {(CB+1){1'b0}}; fc_v <= 1'b0; es <= E_FSCAN; end
         E_FSCAN:
@@ -308,7 +312,7 @@ module strachey_engine #(
         // must be idle, as it reads outv_m
         E_OUT: if (b_idle) begin   // the units have folded the last outputs and drawn the next stimulus
             cp_in <= !hold && (tick + 1'b1 < ticks) && !stop_req;
-            j <= (!hold && (tick + 1'b1 < ticks) && !stop_req) ? 64'd0 : nin;
+            j <= (!hold && (tick + 1'b1 < ticks) && !stop_req) ? {IW{1'b0}} : nin;
             es <= E_OUT1;
         end
         E_OUT1: begin
@@ -354,10 +358,10 @@ module strachey_engine #(
             8'd8:  ticks  <= host_wdata;
             8'd9:  lanes  <= host_wdata;
             8'd10: seed   <= host_wdata;
-            8'd11: nstate <= host_wdata;
-            8'd12: nin    <= host_wdata;
-            8'd13: nout   <= host_wdata;
-            8'd14: nmem   <= host_wdata;
+            8'd11: nstate <= host_wdata[IW-1:0];
+            8'd12: nin    <= host_wdata[IW-1:0];
+            8'd13: nout   <= host_wdata[IW-1:0];
+            8'd14: nmem   <= host_wdata[IW-1:0];
             8'd18: checksum <= host_wdata;
             8'd25: tick   <= host_wdata;
             8'd26: lane   <= host_wdata;
@@ -383,10 +387,10 @@ module strachey_engine #(
             8'd8:  rd = ticks;
             8'd9:  rd = lanes;
             8'd10: rd = seed;
-            8'd11: rd = nstate;
-            8'd12: rd = nin;
-            8'd13: rd = nout;
-            8'd14: rd = nmem;
+            8'd11: rd = {{(64-IW){1'b0}}, nstate};
+            8'd12: rd = {{(64-IW){1'b0}}, nin};
+            8'd13: rd = {{(64-IW){1'b0}}, nout};
+            8'd14: rd = {{(64-IW){1'b0}}, nmem};
             8'd17: rd = {61'd0, failed, done_flag, running};
             8'd18: rd = checksum;
             8'd19: rd = f_tick;
@@ -406,7 +410,7 @@ module strachey_engine #(
     reg [3:0]  region1;
     reg        mem1;
     always @(posedge clk) begin
-        rd1 <= rd; region1 <= region; mem1 <= {{(64-SA){1'b0}}, off[SA-1:0]} >= nstate;
+        rd1 <= rd; region1 <= region; mem1 <= {{(IW-SA){1'b0}}, off[SA-1:0]} >= nstate;
         sh_q <= shadow_m[off[SA-1:0]]; ov_q <= outv_m[off[XA-1:0]];
         host_rdata <= region1 == 4'd10 ? (mem1 ? c_x[64*own_h +: 64] : sh_q) : region1 == 4'd11 ? ov_q : rd1;
     end

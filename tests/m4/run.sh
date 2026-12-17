@@ -11,7 +11,13 @@ ok()  { printf '  ok    %s\n' "$1"; }
 bad() { printf '  FAIL  %s\n' "$1"; fails=$((fails + 1)); }
 echo "M4: the engine"
 if out=$("$SIM/div_test" --count 200000 --seed 1); then ok "$out"; else bad "$out"; fi
+for b in 1 2; do   # the radixes of a small FPGA's dividers (M6)
+    if out=$("$SIM/div_test_b$b" --count 200000 --seed 2); then ok "$out (radix $((1 << b)))"; else bad "$out (radix $((1 << b)))"; fi
+done
 if out=$(python3 "$ROOT/tests/m4/engine_fuzz.py" "$SIM" --count "${STRACHEY_FUZZ:-300}" --mem-count "${STRACHEY_MEMFUZZ:-150}" --seed 5 --cores 1 4); then
+    ok "$out"; else bad "$out"; fi
+# the Tang Primer 20K's configuration (M6): one background unit, radix-2 dividers, small memories
+if out=$(python3 "$ROOT/tests/m4/engine_fuzz.py" "$SIM" --count "${STRACHEY_FUZZ:-300}" --mem-count "${STRACHEY_MEMFUZZ:-150}" --seed 6 --cores tang20k); then
     ok "$out"; else bad "$out"; fi
 
 # First failure across cores: the engine must report the lowest failing instance, with its
