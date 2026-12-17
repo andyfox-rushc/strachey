@@ -212,7 +212,7 @@ def build(out):
     TW = A4[0] - 40 * mm
     s = []
     s.append(P("Strachey: interpreting hardware designs on an FPGA", h1))
-    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  progress to M5, as of 17 December 2026", sub))
+    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  progress to M6, as of 17 December 2026", sub))
 
     s.append(P("The language is named <b>Strachey</b>, after Christopher Strachey (1916–1975), the English "
                "computer scientist who, with Dana Scott, founded denotational semantics: the idea that a program "
@@ -240,9 +240,11 @@ def build(out):
                "and the prompt on the FPGA, where machines are entered symbolically and decomposed with Lean "
                "certificates. One compiled image gives the same checksum on the host, the Lean oracle, the engine "
                "and the board. M4, the engine\u2019s speed, is in progress: 8 cores now beat one host thread on "
-               "the largest design, but the \u2265\u2009100\u00d7 ambition is still far off. M5 has begun: small tables "
-               "are an engine primitive, logic is decomposed into tables (Ashenhurst\u2013Curtis) and state codes "
-               "are chosen by minimisation, each result proved equal to its original. Details are at the end.", callout))
+               "the largest design, but the \u2265\u2009100\u00d7 ambition is still far off. M5 is done apart from "
+               "load-time sizing: small tables are an engine primitive, logic is decomposed into tables "
+               "(Ashenhurst\u2013Curtis) and state codes are chosen by minimisation, each result proved equal to its "
+               "original. M6 has platform layers for a DE10-Nano (Altera) and a Tang Primer 20K (Gowin), checked in "
+               "simulation; their bitstreams are not yet built. M7, the Verilog front end, is next. Details are at the end.", callout))
 
     s.append(P("Why", h2))
     s.append(table([
@@ -582,7 +584,8 @@ def build(out):
          "image is made. LUT size differs between FPGAs (4-input on many Gowin parts, 6-input on the AC701's "
          "Artix-7), so logic decomposition for LUTs is decided on the FPGA at load time, or only when "
          "realising on fixed hardware."],
-        ["Which Altera and Gowin boards are available?", "Not yet known."],
+        ["Which Altera and Gowin boards?", "Chosen in M6: a Terasic DE10-Nano (Cyclone V) and a Sipeed Tang Primer 20K "
+         "(GW2A-18). The Tang\u2019s chip proved too small for the 64-bit engine; a larger Gowin part is likely."],
     ], [TW * 0.40, TW * 0.60]))
 
     s.append(P("Starting point", h2))
@@ -640,11 +643,12 @@ def build(out):
          "with Lean proving this is the memory\u2019s function-update semantics. Four background units draw the stimulus "
          "and fold the checksum for different ports at once (1.7\u20133.1\u00d7 on designs with many ports). An 8-core "
          "AC701 build met 80 MHz after placement. On a 64-cell ring, 8 cores run 1.3\u20131.8\u00d7 faster than one "
-         "host thread. On small designs the engine is still 1.2\u20138\u00d7 slower, because the cost of starting each "
-         "job dominates. "
+         "host thread. A profile per controller state then showed three copies between ticks running one after another; "
+         "they are now one pass, 4\u201316% faster on every design. On small designs the engine is still 1.5\u20137\u00d7 "
+         "slower than one host thread. "
          "<i>Finding:</i> the \u2265\u2009100\u00d7 ambition is far off; the next steps are known and measured."],
         ["M5 logic decomposition and encoding",
-         "<b>In progress.</b> Small read-only tables are an engine primitive (one <font name='Mono'>tbl</font> node, "
+         "<b>Done, apart from load-time sizing.</b> Small read-only tables are an engine primitive (one <font name='Mono'>tbl</font> node, "
          "kept with the code), on every executor. <font name='Mono'>strachey tabulate</font> turns cones of logic over "
          "small domains into tables and splits large ones by an Ashenhurst\u2013Curtis decomposition: a thermostat\u2019s "
          "5120-point next-state function becomes tables of 256 and 100 words, since its temperature matters only through "
@@ -652,19 +656,29 @@ def build(out):
          "minimisation and symbolic face constraints. Lean proves the table index, the split (with Ashenhurst\u2019s "
          "condition) and any encoding exact; Z3 proves every transformed M2 controller equal to its original, and the "
          "checksums agree on every executor. <i>Still to do:</i> choosing table and LUT sizes at load time."],
-        ["M6\u2013M7", "Not started: other vendors, HDL front end, processor array."],
+        ["M6 more platforms",
+         "<b>In simulation.</b> Platform layers for a Terasic DE10-Nano (Cyclone V) and a Sipeed Tang Primer 20K "
+         "(Gowin GW2A-18): a clock, a reset, pins and sizes, built with open-source tools. Two engine parameters suit "
+         "small FPGAs without changing any image: the number of background units and the divider\u2019s radix. "
+         "Simulated with each board\u2019s exact parameters, the DE10-Nano runs M2\u2019s whole prompt session and "
+         "gives M2\u2019s transcript (only sizes and times differ), and 21 of 23 images give the host\u2019s checksums. "
+         "The Tang runs 17 of 23; the others are refused at load time as too large, never answered wrongly. "
+         "<i>Still to do:</i> bitstreams. The Tang\u2019s chip is too small for one 64-bit core, and the open-source "
+         "Cyclone V router did not finish."],
+        ["M7 HDL front end", "<b>Next.</b> Verilog through Yosys into Strachey source with <font name='Mono'>Bits[n]</font>, "
+         "co-simulated against Verilator on the original RTL."],
     ], [TW * 0.24, TW * 0.76]))
 
     s.append(KeepTogether([P("M4 benchmark: ticks per second", h3),
         numtable([
             ["Design (nodes per tick)", "Host, 1 thread", "M1 engine, 1 core", "Engine, 1 core", "4 cores", "8 cores"],
-            ["ring64 (1536)", "43,956", "2,189", "7,774", "29,781", "<b>56,379</b>"],
-            ["mac_split (32)", "1,459,854", "\u2014", "281,513", "699,316", "823,995"],
-            ["fir (8)", "5,882,353", "206,000", "763,946", "763,946", "763,946"],
-            ["traffic (32)", "1,652,893", "96,000", "869,008", "869,008", "869,008"],
-            ["fifo (22)", "1,769,912", "21,000", "540,895", "551,405", "551,405"],
-            ["bits (304)", "201,816", "12,500", "56,612", "56,612", "56,612"],
-            ["histogram (56)", "727,273", "\u2014", "203,993", "344,969", "344,997"],
+            ["ring64 (1536)", "43,956", "2,189", "7,782", "29,892", "<b>56,779</b>"],
+            ["mac_split (32)", "1,459,854", "\u2014", "292,846", "773,698", "929,746"],
+            ["fir (8)", "5,882,353", "206,000", "844,581", "844,581", "844,581"],
+            ["traffic (32)", "1,652,893", "96,000", "1,011,807", "1,011,807", "1,011,807"],
+            ["fifo (22)", "1,769,912", "21,000", "588,644", "597,184", "597,184"],
+            ["bits (304)", "201,816", "12,500", "57,055", "57,055", "57,055"],
+            ["histogram (56)", "727,273", "\u2014", "213,235", "370,531", "370,563"],
         ], [TW * 0.22, TW * 0.16, TW * 0.17, TW * 0.15, TW * 0.15, TW * 0.15]),
         Spacer(1, 5),
         P("<font name='Mono'>tests/m4/bench.sh 1 4 8</font>. The engine\u2019s figures are exact cycle counts from the "
@@ -672,7 +686,7 @@ def build(out):
           "against the host\u2019s. The host\u2019s figures vary by 10\u201325% between runs on a shared machine. fifo is "
           "measured with its memories in block RAM (165 nodes a tick before). Only "
           "ring64 has enough independent instances to use many cores; the small designs are bound by the cost of "
-          "starting each job, which is M4\u2019s next step. The full table is in "
+          "starting each job. The full table is in "
           "<font name='Mono'>docs/plan.md</font>.", small)]))
 
     s.append(P("Background reading", h2))
@@ -696,7 +710,7 @@ def build(out):
     def footer(canv, doc_):
         canv.saveState()
         canv.setFont("Sans", 7.5); canv.setFillColor(MUTED)
-        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M5, 17 December 2026)")
+        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M6, 17 December 2026)")
         canv.drawRightString(A4[0] - 20 * mm, 10 * mm, f"{doc_.page}")
         canv.restoreState()
 

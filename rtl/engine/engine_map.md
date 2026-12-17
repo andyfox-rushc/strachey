@@ -7,6 +7,18 @@ The engine (`strachey_engine.v`) is a word-addressed bus slave: 26-bit address, 
 
 Simulation can also drive the engine directly (`platform/verilator/engine_sim.cpp`).
 
+**Build parameters.** The RTL is the same on every FPGA; a platform layer chooses only these, and an image runs on any choice that holds it (the loader refuses one that does not, naming what is too small). Images, checksums and results never depend on them; cycle counts do.
+
+| parameter | meaning | AC701 | DE10-Nano | Tang Primer 20K |
+|---|---|---|---|---|
+| `NCORES` | reduction cores | 4 (8 tested) | 1 | 1 |
+| `CA RA TA JA SA OA HA AA XA` | address bits of the code, root, type, job, state, output, local, argument and port tables | 11 11 8 11 11 10 10 8 8 | 11 11 8 11 11 10 10 8 8 | 9 9 6 9 9 8 8 6 5 |
+| `NBG` | background units (stimulus and checksum), a power of two | 4 | 2 | 1 |
+| `DIVB` | dividers' quotient bits per step: 4 (radix 16), or 1–2 on a small FPGA | 4 | 4 | 1 |
+| clock | | 80 MHz | 50 MHz | 27 MHz |
+
+The tops are `platform/ac701/strachey_ac701_top.v`, `platform/de10nano/strachey_de10nano_top.v` and `platform/gowin/strachey_gowin_top.v`; `platform/verilator/Makefile` builds a model of each (`AC701`, `DE10`, `TANG`), and `tests/m6/run.sh` runs the same images and prompt session on them.
+
 The host loader, `Device::load` in `cpp/src/device.cpp`, writes these tables from a `.sti` image. **Load-time adaptation** happens here, as spec §6.4 requires. The loader reads the engine's core count and table sizes, places instances on cores, and lays out the tables. The image itself is never changed.
 
 Address bits 25:22 select a region. The offset is bits 21:0.
@@ -26,7 +38,7 @@ Address bits 25:22 select a region. The offset is bits 21:0.
 | 10 | STATE: the state vector | state index; a read returns a shadow copy (a memory word: the owner core's copy), a write goes to every core's copy |
 | 11 | OUTV: the system outputs of the last tick run | k |
 
-**State vector.** Indices `0 … nin−1` are the system inputs, which the controller draws every tick. After them come each instance's registers, starting at its `sbase`, up to NSTATE. Every core holds a copy. At each tick barrier, the controller broadcasts each register's next value from its owner core into all the copies.
+**State vector.** Indices `0 … nin−1` are the system inputs, which the controller draws every tick. After them come each instance's registers, starting at its `sbase`, up to NSTATE. Every core holds a copy. Between ticks one pass, one word a cycle, copies the outputs out and writes the state into every copy: the next tick's stimulus into the inputs, and each register's next value from its owner core.
 
 **Memories** (image 0.2, spec §6.6) follow, at indices `NSTATE … NSTATE+NMEM−1`: each instance's memory area starts at its `mbase`. Only the owner core uses them: its `mrd` nodes read its own copy, and its root stage applies the instance's writes to that copy, in order, after the instance's reads. The commit between ticks copies registers only, so a memory costs nothing between ticks. INIT and OWN cover memory words too; the controller writes the initial words into every copy at the start of each lane. After a failing tick, memory words may already hold that tick's writes (the registers do not).
 
