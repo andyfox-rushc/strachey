@@ -49,6 +49,7 @@ while read -r img t l s sum; do
     case $img in
         rnsmac) file=$T/build/rns_mac.sti ;;
         m6split) file=$ROOT/firmware/build/demos/mod6.sti ;;   # made at the prompt: must behave as mod6
+        machs) file=$ROOT/firmware/build/demos/machines.sti ;;  # must behave as machines
         endser) continue ;;                                     # a regex made at the prompt: no host file
         *) file=$ROOT/firmware/build/demos/$img.sti ;;
     esac
@@ -64,7 +65,7 @@ if [ -x "$LAKE" ]; then
         [ -f "$f" ] || continue
         ns=$(grep -o 'namespace Cert\.[A-Za-z0-9_]*' "$f" | head -1 | cut -d' ' -f2)
         { cat "$f"; echo; echo "#print axioms $ns.decomposition"; } > "$f.chk"
-        out=$(cd "$ROOT/formal" && "$LAKE" env lean "$f.chk" 2>&1)
+        out=$(cd "$ROOT/formal" && "$LAKE" env lean "$f.chk" 2>&1) || true
         if grep -q "depends on axioms: \[propext\]" <<<"$out" && ! grep -qE "error|sorry" <<<"$out"; then
             echo "  ok    $ns: the FPGA's certificate checks in Lean (axioms: propext)"
         else echo "  FAIL  $ns: certificate does not check"; echo "$out" | head -5; echo x >> "$T/fails"; fi

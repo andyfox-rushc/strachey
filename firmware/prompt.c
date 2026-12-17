@@ -18,7 +18,7 @@ extern const Demo demos[];
 extern const u32 ndemos;
 
 #define MAX_SLOTS 24
-#define STORE_BYTES (48 * 1024)
+#define STORE_BYTES (40 * 1024)
 typedef struct { char name[24]; const u8 *data; u32 len; const char *about; int builtin; char note[48]; } Slot;
 static Slot slots[MAX_SLOTS];
 static u32 nslots;
@@ -620,6 +620,11 @@ static void put_part(const Part *p) {
 // Extract the loaded design's machine on the engine and minimise it. The state is reset after.
 static int get_machine(int show) {
     if (!ensure_loaded()) return 0;
+    // the previous extraction for this design is not needed any more: reuse its memory
+    static size_t mark;
+    static u32 epoch = ~0u;
+    if (arena_epoch() == epoch) arena_release(mark);
+    else { epoch = arena_epoch(); mark = arena_used(); }
     const char *err = hs_extract(im, sbase, &mach);
     reset_state();
     if (err) { printf_("machine: %s\n", err); return 0; }
@@ -747,9 +752,9 @@ static void cmd_decompose(const Args *a) {
     hs_cert(&mach, &p1, &p2, serial, name, cur);
     cert_len = capture_end();
     Image *d = hs_build(im, &mach, &p1, &p2, serial, sys);
-    if (!d) { puts_("decompose: out of memory\n"); return; }
+    if (!d) { cert_len = 0; puts_("decompose: out of memory (the decomposition's tables are too large)\n"); return; }
     u32 len = sti_encode(d, store + store_top, STORE_BYTES - store_top);
-    if (!len) { puts_("decompose: no room in the image store\n"); return; }
+    if (!len) { cert_len = 0; puts_("decompose: no room in the image store\n"); return; }
     // the original's golden run, while it is still loaded
     char orig[24];
     strcpy(orig, cur);

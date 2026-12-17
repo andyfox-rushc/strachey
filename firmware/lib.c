@@ -152,7 +152,10 @@ int parse_i64(const char *s, i64 *out) {
 #define ARENA_BYTES (96 * 1024)
 static u8 arena[ARENA_BYTES] __attribute__((aligned(8)));
 static size_t arena_top;
-void arena_reset(void) { arena_top = 0; }
+static u32 arena_epoch_;
+void arena_reset(void) { arena_top = 0; ++arena_epoch_; }
+u32 arena_epoch(void) { return arena_epoch_; }
+void arena_release(size_t mark) { if (mark <= arena_top) arena_top = mark; }
 void *arena_alloc(size_t n) {
     n = (n + 7u) & ~(size_t)7u;
     if (n > ARENA_BYTES - arena_top) return NULL;

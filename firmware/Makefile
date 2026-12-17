@@ -15,7 +15,7 @@ PY    := cd $(PROTO) && python3 -m strachey
 D     := build/demos
 $(shell mkdir -p build/demos)
 
-DEMOS := counter traffic fir mac mac_rns ring nar mod6
+DEMOS := counter traffic fir mac mac_rns ring nar mod6 machines
 DEMO_STI := $(DEMOS:%=$(D)/%.sti)
 
 all: build/firmware.hex
@@ -41,9 +41,12 @@ build/demos.c: gen_demos.py $(DEMO_STI)
 	  "mac_rns=$(D)/mac_rns.sti=mac decomposed by CRT into Mod 7, 11, 13 lanes" \
 	  "ring=$(D)/ring.sti=ring of 12 cells, each reading its neighbours" \
 	  "nar=$(D)/nar.sti=an accumulator whose narrow obligation fails at tick 5" \
-	  "mod6=$(D)/mod6.sti=a counter mod 6: Hartmanis-Stearns split it into mod 2 and mod 3"
+	  "mod6=$(D)/mod6.sti=a counter mod 6: Hartmanis-Stearns split it into mod 2 and mod 3" \
+	  "machines=$(D)/machines.sti=a lift door and a mod 6 counter entered as machines (states, a table)"
 
 $(D)/%.sg: $(PROTO)/examples/%.strachey
+	$(PY) compile $< -o $(abspath $@) > /dev/null
+$(D)/machines.sg: $(ROOT)/examples/machines.strachey
 	$(PY) compile $< -o $(abspath $@) > /dev/null
 $(D)/mac.sg: $(ROOT)/examples/mac.strachey
 	$(PY) compile $< -o $(abspath $@) > /dev/null

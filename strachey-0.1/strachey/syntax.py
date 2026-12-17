@@ -225,6 +225,9 @@ class Parser:
             elif self.at("proc", "system"):
                 d = self.proc()
                 p.procs[d.name] = d
+            elif self.t.kind == "id" and self.t.text == "machine":
+                d = self.machine(p)
+                p.procs[d.name] = d
             else:
                 self.err("expected a declaration")
             self.opt(";")
@@ -253,6 +256,10 @@ class Parser:
         d = ProcDecl(name, ins, outs, is_system=is_sys, line=line)
         self.eat("{")
         while not self.opt("}"):
+            self.proc_stmt(d)
+        return d
+
+    def proc_stmt(self, d: ProcDecl):
             line = self.t.line
             if self.opt("reg"):
                 n = self.ident(); self.eat(":"); ty = self.type_(); self.eat("=")
@@ -278,7 +285,173 @@ class Parser:
             else:
                 self.err("expected a process statement")
             self.opt(";")
+
+    # ---------------------------------------------------------------- machines (M2) ----
+    # machine NAME(inputs) -> (outputs) {
+    #   state S0, S1, ...                   the states; S0 is initial (an enum NAME_state)
+    #   S0 -> S1 when COND                  transitions, first match wins; no match: stay
+    #   _  -> S0 when COND                  from any state
+    #   table x { S0: T, U  S1: ... }       or a state table: a column per value of the inputs
+    #   o = EXPR                            outputs, and any other process statement
+    # }
+    # In the body, a state name stands for the state, and `state` for the current one.
+    def machine(self, prog: Program) -> ProcDecl:
+        line = self.t.line
+        self.i += 1
+        name = self.ident()
+        ins = self.ports()
+        self.eat("->")
+        outs = self.ports()
+        d = ProcDecl(name, ins, outs, line=line)
+        self.eat("{")
+        if not (self.t.kind == "id" and self.t.text == "state"):
+            self.err("a machine starts with its states: state S0, S1, ...")
+        self.i += 1
+        states = [self.ident()]
+        while self.opt(","):
+            states.append(self.ident())
+        self.opt(";")
+        if len(set(states)) != len(states):
+            _serr(line, "a state is named twice")
+        ename = f"{name}_state"
+        if ename in prog.enums:
+            _serr(line, f"{ename} is already declared")
+        prog.enums[ename] = states
+        trans, table = [], None
+        while not self.opt("}"):
+            tl = self.t.line
+            if self.t.kind == "id" and self.t.text == "table" and self.toks[self.i + 1].text != "=":
+                if table is not None:
+                    self.err("a machine has one state table")
+                table = self.state_table(prog, ins, states, tl)
+            elif (self.t.kind == "id" and self.toks[self.i + 1].text == "->"):
+                src = self.ident()
+                self.eat("->")
+                dst = self.ident()
+                cond = None
+                if self.t.kind == "id" and self.t.text == "when":
+                    self.i += 1
+                    cond = self.expr()
+                for x in (src, dst):
+                    if x != "_" and x not in states:
+                        _serr(tl, f"{x} is not a state of {name}")
+                if dst == "_":
+                    _serr(tl, "a transition goes to a state, not _")
+                trans.append((src, dst, cond, tl))
+                self.opt(";")
+            else:
+                self.proc_stmt(d)
+        if table is not None and trans:
+            _serr(line, "a machine has transitions or a state table, not both")
+        sub = lambda e: _subst_states(e, states, ename)
+        st = lambda n: Field(ename, n, line)
+        cur = Var("state", line)
+        if table is not None:
+            nxt = table
+        else:
+            # per state: the first matching transition, else stay
+            arms = []
+            for sname in states:
+                e = st(sname)
+                for src, dst, cond, tl in reversed([t for t in trans if t[0] in (sname, "_")]):
+                    e = st(dst) if cond is None else If(sub(cond), st(dst), e, tl)
+                arms.append((sname, e))
+            nxt = _case(cur, [(st(a), e) for a, e in arms], line)
+        d.regs.insert(0, ("state", TyName(ename, line), st(states[0]), line))
+        d.nexts.append(("state", sub(nxt), line))
+        d.lets = [(n, sub(e), l) for n, e, l in d.lets]
+        d.assigns = [(n, sub(e), l) for n, e, l in d.assigns]
+        d.nexts = [(n, sub(e), l) for n, e, l in d.nexts]
+        d.asserts = [(n, sub(e), l) for n, e, l in d.asserts]
+        d.assumes = [(sub(e), l) for e, l in d.assumes]
         return d
+
+    def state_table(self, prog, ins, states, line):
+        # table x { ... } or table (x, y) { ... }: columns in mixed radix, the first input fastest
+        self.i += 1
+        names = []
+        if self.opt("("):
+            names.append(self.ident())
+            while self.opt(","):
+                names.append(self.ident())
+            self.eat(")")
+        else:
+            names.append(self.ident())
+        ports = {p.name: p.ty for p in ins}
+        doms = []
+        for n in names:
+            if n not in ports:
+                _serr(line, f"{n} is not an input")
+            doms.append(_values(prog, ports[n], line))
+        cols = 1
+        for dv in doms:
+            cols *= len(dv)
+        self.eat("{")
+        rows = {}
+        while not self.opt("}"):
+            rl = self.t.line
+            src = self.ident()
+            if src not in states:
+                _serr(rl, f"{src} is not a state")
+            if src in rows:
+                _serr(rl, f"{src} has two rows")
+            self.eat(":")
+            row = [self.ident()]
+            while self.opt(","):
+                row.append(self.ident())
+            self.opt(";")
+            if len(row) != cols:
+                _serr(rl, f"row {src} has {len(row)} entries; the inputs have {cols} combinations")
+            for x in row:
+                if x not in states:
+                    _serr(rl, f"{x} is not a state")
+            rows[src] = row
+        missing = [x for x in states if x not in rows]
+        if missing:
+            _serr(line, f"the table has no row for {', '.join(missing)}")
+        ename = None
+        for k, v in prog.enums.items():
+            if v is states:
+                ename = k
+        st = lambda n: Field(ename, n, line)
+        def col_expr(row):
+            # select among the columns by the inputs: index = sum v_k * radix_k, first input fastest
+            radix = [1]
+            for dv in doms[:-1]:
+                radix.append(radix[-1] * len(dv))
+            def sel(k, idx):
+                if k < 0:
+                    return st(row[idx])
+                arms = [(lit, sel(k - 1, idx + j * radix[k])) for j, lit in enumerate(doms[k])]
+                return _case(Var(names[k], line), arms, line)
+            return sel(len(doms) - 1, 0)
+        return _case(Var("state", line), [(st(sname), col_expr(rows[sname])) for sname in states], line)
+
+    # case EXPR of { P -> E, ..., _ -> E }: patterns are literals (numbers, true/false, E.M,
+    # or a bare enum member when the scrutinee's type makes it clear, in a machine)
+    def case_expr(self, line):
+        scrut = self.expr()
+        if not (self.t.kind == "id" and self.t.text == "of"):
+            self.err("expected 'of'")
+        self.i += 1
+        self.eat("{")
+        arms, default = [], None
+        while not self.opt("}"):
+            if default is not None:
+                self.err("_ must be the last arm of a case")
+            if self.t.kind == "id" and self.t.text == "_":
+                self.i += 1
+                self.eat("->")
+                default = self.expr()
+            else:
+                pat = self.primary()
+                self.eat("->")
+                arms.append((pat, self.expr()))
+            if not self.opt(","):
+                self.opt(";")
+        if default is not None:
+            arms.append((None, default))
+        return _case(scrut, arms, line)
 
     def call_args(self):
         self.eat("(")
@@ -372,6 +545,9 @@ class Parser:
             self.eat("<"); ty = self.type_(); self.eat(">")
             self.eat("("); e = self.expr(); self.eat(")")
             return Conv(t.text, ty, e, t.line)
+        if t.kind == "id" and t.text == "case" and self.toks[self.i + 1].text not in ("(", ".", ")", ",", "=", "}"):
+            self.i += 1
+            return self.case_expr(t.line)
         if t.kind == "id":
             n = self.ident()
             if self.at("("):
@@ -383,6 +559,56 @@ class Parser:
                 return Field(n, self.ident(), t.line)
             return Var(n, t.line)
         self.err("expected an expression")
+
+
+def _serr(line, msg):
+    raise StracheyError(f"line {line}: {msg}")
+
+
+def _case(scrut, arms, line):
+    """Nested ifs: arms [(pattern or None, expr)]; the last arm is the fallback (its pattern is
+    not tested, so a case over all members needs no default)."""
+    if not arms:
+        _serr(line, "a case needs an arm")
+    e = arms[-1][1]
+    for pat, val in reversed(arms[:-1]):
+        if pat is None:
+            _serr(line, "_ must be the last arm")
+        e = If(Bin("==", scrut, pat, line), val, e, line)
+    return e
+
+
+def _values(prog, ty, line):
+    """The literals of a finite input type, in order."""
+    if isinstance(ty, TyName) and ty.name == "Bool":
+        return [BoolLit(False, line), BoolLit(True, line)]
+    if isinstance(ty, TyName) and ty.name in prog.enums:
+        return [Field(ty.name, m, line) for m in prog.enums[ty.name]]
+    if isinstance(ty, TyName) and ty.name in prog.types:
+        return _values(prog, prog.types[ty.name], line)
+    if isinstance(ty, TyInt) and isinstance(ty.lo, Num) and isinstance(ty.hi, Num) and ty.hi.v - ty.lo.v < 64:
+        return [Num(v, line) for v in range(ty.lo.v, ty.hi.v + 1)]
+    _serr(line, "a state table's inputs must be Bool, an enum or a small Int[lo..hi]")
+
+
+def _subst_states(e, states, ename):
+    """In a machine body a bare state name stands for that state."""
+    f = lambda x: _subst_states(x, states, ename)
+    if isinstance(e, Var):
+        return Field(ename, e.name, e.line) if e.name in states else e
+    if isinstance(e, Bin):
+        return Bin(e.op, f(e.l), f(e.r), e.line)
+    if isinstance(e, Un):
+        return Un(e.op, f(e.e), e.line)
+    if isinstance(e, If):
+        return If(f(e.c), f(e.t), f(e.e), e.line)
+    if isinstance(e, LetIn):
+        return LetIn(e.name, f(e.e), f(e.body) if e.name not in states else e.body, e.line)
+    if isinstance(e, Call):
+        return Call(e.name, [f(a) for a in e.args], e.line)
+    if isinstance(e, Conv):
+        return Conv(e.kind, e.ty, f(e.e), e.line)
+    return e
 
 
 def parse(src: str) -> Program:

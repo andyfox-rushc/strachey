@@ -60,3 +60,15 @@ load mod6
 decompose m6ser serial
 rm m6ser
 rm ends
+# symbolic entry: a door (states and transitions) and a counter (a state table), side by side;
+# the lattice finds them again, and the decomposition into them is checked and certified
+load machines
+show
+set cmd Up
+step 3
+lattice
+decompose machs
+cert
+load machs
+run 1000 2 1
+rm machs

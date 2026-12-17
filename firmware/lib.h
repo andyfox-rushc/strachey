@@ -34,6 +34,8 @@ int    parse_i64(const char *s, i64 *out);     // decimal or 0x hex, optional '-
 void  arena_reset(void);
 void *arena_alloc(size_t n);    // NULL when full
 size_t arena_used(void);
+u32   arena_epoch(void);        // changes on every reset
+void  arena_release(size_t mark);   // free everything allocated since arena_used() returned mark
 size_t arena_size(void);
 
 // ---- checks and encodings

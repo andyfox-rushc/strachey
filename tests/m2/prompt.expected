@@ -9,6 +9,7 @@ strachey> ls
   ring         1888 bytes  ring of 12 cells, each reading its neighbours
   nar           504 bytes  an accumulator whose narrow obligation fails at tick 5
   mod6          656 bytes  a counter mod 6: Hartmanis-Stearns split it into mod 2 and mod 3
+  machines     2720 bytes  a lift door and a mod 6 counter entered as machines (states, a table)
 strachey> load traffic
 traffic: system junction_sys, 1 process, 2 inputs, 2 outputs, 2 registers
   checked and placed on 4 cores in N us: [u] [] [] []
@@ -17,7 +18,7 @@ strachey-mon 0.2  (PicoRV32 monitor next to the engine)
 engine: interface 0.2, 4 cores at 80 MHz
   per core: code 2048 nodes, root 2048 atoms, 256 templates/types, heap 1024, jobs 2048 words
   state 2048 words, outputs 1024 slots, 256 system inputs/outputs
-monitor: image store 0 of 49152 bytes, arena 2128 of 98304 bytes
+monitor: image store 0 of 40960 bytes, arena 2128 of 98304 bytes
 strachey> show
 system junction_sys (image traffic)
   input  car_ns       Bool  = false
@@ -139,6 +140,7 @@ strachey> ls
   ring         1888 bytes  ring of 12 cells, each reading its neighbours
   nar           504 bytes  an accumulator whose narrow obligation fails at tick 5
   mod6          656 bytes  a counter mod 6: Hartmanis-Stearns split it into mod 2 and mod 3
+  machines     2720 bytes  a lift door and a mod 6 counter entered as machines (states, a table)
   rnsmac       2552 bytes  (sent) 
 strachey> load rnsmac
 rnsmac: system rns_mac, 5 processes, 3 inputs, 1 output, 4 registers
@@ -312,7 +314,7 @@ strachey> load endser
 endser: system ends_hs, 3 processes, 1 input, 1 output, 2 registers
   checked and placed on 4 cores in N us: [c2] [o] [c1] []
 strachey> run 1000 2 1
-checksum c0f7ff1ca34da7d4  ticks=1000 lanes=2 seed=1  cores=4  reductions=42000  cycles=637993
+checksum c0f7ff1ca34da7d4  ticks=1000 lanes=2 seed=1  cores=4  reductions=36000  cycles=637993
   7.97 ms at 80 MHz: 250786 ticks/s
 strachey> rm endser
 strachey> load mod6
@@ -334,3 +336,87 @@ golden run, 1000 ticks x 2 lanes, seed 1:
 a Lean certificate of it (1522 bytes): cert
 strachey> rm m6ser
 strachey> rm ends
+# symbolic entry: a door (states and transitions) and a counter (a state table), side by side;
+# the lattice finds them again, and the decomposition into them is checked and certified
+strachey> load machines
+machines: system machines, 2 processes, 3 inputs, 4 outputs, 2 registers
+  checked and placed on 4 cores in N us: [d] [c] [] []
+strachey> show
+system machines (image machines)
+  input  cmd          Cmd  = Idle
+  input  blocked      Bool  = false
+  input  inc          Bool  = false
+  output motor        Int[-1..1]  from d.motor
+  output is_open      Bool  from d.is_open
+  output q            Int[0..5]  from c.q
+  output carry        Bool  from c.carry
+  process d = door(cmd, blocked)  on core 0, 25 nodes
+    reg state      door_state = Shut
+    assert never_moving_while_open
+  process c = six(inc)  on core 1, 25 nodes
+    reg state      six_state = S0
+strachey> set cmd Up
+strachey> step 3
+tick 0: cmd=Up blocked=false inc=false  -> motor=0 is_open=false q=0 carry=false
+tick 1: cmd=Up blocked=false inc=false  -> motor=1 is_open=false q=0 carry=false
+tick 2: cmd=Up blocked=false inc=false  -> motor=1 is_open=false q=0 carry=false
+strachey> lattice
+machine of machines: 24 reachable states x 12 input combinations, evaluated on the engine in 46.62 ms
+  minimal: 24 states (the Myhill-Nerode classes of its input/output behaviour)
+SP partitions (Hartmanis-Stearns), besides 0 and 1: 6
+  p0   2 blocks  {q0 q1 q4 q6 q7 q8 q9 q11 q16 q17 q18 q19}{q2 q3 q5 q10 q12 q13 q14 q15 q20 q21 q22 q23}
+  p1   3 blocks  {q0 q1 q4 q9 q12 q13 q14 q15}{q2 q3 q5 q10 q16 q17 q18 q19}{q6 q7 q8 q11 q20 q21 q22 q23}
+  p2   4 blocks  {q0 q2 q6 q12 q16 q20}{q1 q3 q7 q13 q17 q21}{q4 q5 q8 q14 q18 q22}{q9 q10 q11 q15 q19 q23}
+  p3   6 blocks  {q0 q1 q4 q9}{q2 q3 q5 q10}{q6 q7 q8 q11}{q12 q13 q14 q15}{q16 q17 q18 q19}{q20 q21 q22 q23}
+  p4   8 blocks  {q0 q6 q16}{q1 q7 q17}{q2 q12 q20}{q3 q13 q21}{q4 q8 q18}{q5 q14 q22}{q9 q11 q19}{q10 q15 q23}
+  p5  12 blocks  {q0 q12}{q1 q13}{q2 q16}{q3 q17}{q4 q14}{q5 q18}{q6 q20}{q7 q21}{q8 q22}{q9 q15}{q10 q19}{q11 q23}
+  p2 . p3 = 0: a parallel decomposition into machines of 4 and 6 states
+strachey> decompose machs
+machine of machines: 24 reachable states x 12 input combinations, evaluated on the engine in 46.62 ms
+  minimal: 24 states (the Myhill-Nerode classes of its input/output behaviour)
+  p1 = {q0 q2 q6 q12 q16 q20}{q1 q3 q7 q13 q17 q21}{q4 q5 q8 q14 q18 q22}{q9 q10 q11 q15 q19 q23}  (4 blocks)
+  p2 = {q0 q1 q4 q9}{q2 q3 q5 q10}{q6 q7 q8 q11}{q12 q13 q14 q15}{q16 q17 q18 q19}{q20 q21 q22 q23}  (6 blocks)
+  p1 . p2 = 0, so machines = machines/p1 || machines/p2 with the outputs read from the pair of blocks
+  (Strachey.Machine.parallel_decomposition, Strachey.Machine.outputs_reconstructed)
+machs: system machines_hs, 3 processes, 3 inputs, 4 outputs, 2 registers
+  checked and placed on 4 cores in N us: [o] [c1] [c2] []
+golden run, 1000 ticks x 2 lanes, seed 1:
+  machines   checksum c70847514add1610
+  machs      checksum c70847514add1610
+  identical
+a Lean certificate of it (11155 bytes): cert
+strachey> cert
+-- Strachey certificate: machs is the parallel decomposition of machines (made by strachey-mon).
+-- M is machines's machine as read off the engine: its 24 reachable states (s0 initial) and
+-- its input combinations, numbered as at the prompt (`machine`).
+import Strachey.Machine
+import Mathlib.Data.Fin.VecNotation
+open Strachey
+
+namespace Cert.machs
+
+def M : Machine (Fin 24) (Fin 12) (List Int) where
+  δ s x := ![![0, 1, 0, 0, 1, 0, 2, 3, 2, 2, 3, 2], ![4, 1, 1, 4, 1, 1, 5, 3, 3, 5, 3, 3], ![2, 3, 2, 2, 3, 2, 6, 7, 6, 6, 7, 6], ![5, 3, 3, 5, 3, 3, 8, 7, 7, 8, 7, 7], ![4, 4, 9, 4, 4, 9, 5, 5, 10, 5, 5, 10], ![5, 5, 10, 5, 5, 10, 8, 8, 11, 8, 8, 11], ![6, 7, 6, 6, 7, 6, 12, 13, 12, 12, 13, 12], ![8, 7, 7, 8, 7, 7, 14, 13, 13, 14, 13, 13], ![8, 8, 11, 8, 8, 11, 14, 14, 15, 14, 14, 15], ![0, 9, 9, 1, 1, 1, 2, 10, 10, 3, 3, 3], ![2, 10, 10, 3, 3, 3, 6, 11, 11, 7, 7, 7], ![6, 11, 11, 7, 7, 7, 12, 15, 15, 13, 13, 13], ![12, 13, 12, 12, 13, 12, 16, 17, 16, 16, 17, 16], ![14, 13, 13, 14, 13, 13, 18, 17, 17, 18, 17, 17], ![14, 14, 15, 14, 14, 15, 18, 18, 19, 18, 18, 19], ![12, 15, 15, 13, 13, 13, 16, 19, 19, 17, 17, 17], ![16, 17, 16, 16, 17, 16, 20, 21, 20, 20, 21, 20], ![18, 17, 17, 18, 17, 17, 22, 21, 21, 22, 21, 21], ![18, 18, 19, 18, 18, 19, 22, 22, 23, 22, 22, 23], ![16, 19, 19, 17, 17, 17, 20, 23, 23, 21, 21, 21], ![20, 21, 20, 20, 21, 20, 0, 1, 0, 0, 1, 0], ![22, 21, 21, 22, 21, 21, 4, 1, 1, 4, 1, 1], ![22, 22, 23, 22, 22, 23, 4, 4, 9, 4, 4, 9], ![20, 23, 23, 21, 21, 21, 0, 9, 9, 1, 1, 1]] s x
+  ω s x := ![![[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], ![[1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]], ![[0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0]], ![[1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0]], ![[0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0]], ![[0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0]], ![[0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0]], ![[1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0]], ![[0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0]], ![[-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0]], ![[-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0]], ![[-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0]], ![[0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0]], ![[1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0]], ![[0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0]], ![[-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0]], ![[0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0]], ![[1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0]], ![[0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0]], ![[-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0]], ![[0, 0, 5, 0], [0, 0, 5, 0], [0, 0, 5, 0], [0, 0, 5, 0], [0, 0, 5, 0], [0, 0, 5, 0], [0, 0, 5, 1], [0, 0, 5, 1], [0, 0, 5, 1], [0, 0, 5, 1], [0, 0, 5, 1], [0, 0, 5, 1]], ![[1, 0, 5, 0], [1, 0, 5, 0], [1, 0, 5, 0], [1, 0, 5, 0], [1, 0, 5, 0], [1, 0, 5, 0], [1, 0, 5, 1], [1, 0, 5, 1], [1, 0, 5, 1], [1, 0, 5, 1], [1, 0, 5, 1], [1, 0, 5, 1]], ![[0, 1, 5, 0], [0, 1, 5, 0], [0, 1, 5, 0], [0, 1, 5, 0], [0, 1, 5, 0], [0, 1, 5, 0], [0, 1, 5, 1], [0, 1, 5, 1], [0, 1, 5, 1], [0, 1, 5, 1], [0, 1, 5, 1], [0, 1, 5, 1]], ![[-1, 0, 5, 0], [-1, 0, 5, 0], [-1, 0, 5, 0], [-1, 0, 5, 0], [-1, 0, 5, 0], [-1, 0, 5, 0], [-1, 0, 5, 1], [-1, 0, 5, 1], [-1, 0, 5, 1], [-1, 0, 5, 1], [-1, 0, 5, 1], [-1, 0, 5, 1]]] s x
+
+def q1 : Fin 24 → Fin 4 := ![0, 1, 0, 1, 2, 2, 0, 1, 2, 3, 3, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
+def q2 : Fin 24 → Fin 6 := ![0, 0, 1, 1, 0, 1, 2, 2, 2, 0, 1, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5]
+def N1 : Machine (Fin 4) (Fin 12) Unit := ⟨fun b x => ![![0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], ![2, 1, 1, 2, 1, 1, 2, 1, 1, 2, 1, 1], ![2, 2, 3, 2, 2, 3, 2, 2, 3, 2, 2, 3], ![0, 3, 3, 1, 1, 1, 0, 3, 3, 1, 1, 1]] b x, fun _ _ => ()⟩
+def N2 : Machine (Fin 6) (Fin 12) Unit := ⟨fun b x => ![![0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1], ![1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2], ![2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3], ![3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4], ![4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5], ![5, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0]] b x, fun _ _ => ()⟩
+def out : Fin 4 → Fin 6 → Fin 12 → List Int := fun a b x => ![![![[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], ![[0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 1, 0]], ![[0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0], [0, 0, 2, 0]], ![[0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0], [0, 0, 3, 0]], ![[0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0], [0, 0, 4, 0]], ![[0, 0, 5, 0], [0, 0, 5, 0], [0, 0, 5, 0], [0, 0, 5, 0], [0, 0, 5, 0], [0, 0, 5, 0], [0, 0, 5, 1], [0, 0, 5, 1], [0, 0, 5, 1], [0, 0, 5, 1], [0, 0, 5, 1], [0, 0, 5, 1]]], ![![[1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]], ![[1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0], [1, 0, 1, 0]], ![[1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0], [1, 0, 2, 0]], ![[1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0], [1, 0, 3, 0]], ![[1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0], [1, 0, 4, 0]], ![[1, 0, 5, 0], [1, 0, 5, 0], [1, 0, 5, 0], [1, 0, 5, 0], [1, 0, 5, 0], [1, 0, 5, 0], [1, 0, 5, 1], [1, 0, 5, 1], [1, 0, 5, 1], [1, 0, 5, 1], [1, 0, 5, 1], [1, 0, 5, 1]]], ![![[0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0]], ![[0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0], [0, 1, 1, 0]], ![[0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0], [0, 1, 2, 0]], ![[0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0], [0, 1, 3, 0]], ![[0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0], [0, 1, 4, 0]], ![[0, 1, 5, 0], [0, 1, 5, 0], [0, 1, 5, 0], [0, 1, 5, 0], [0, 1, 5, 0], [0, 1, 5, 0], [0, 1, 5, 1], [0, 1, 5, 1], [0, 1, 5, 1], [0, 1, 5, 1], [0, 1, 5, 1], [0, 1, 5, 1]]], ![![[-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0], [-1, 0, 0, 0]], ![[-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0], [-1, 0, 1, 0]], ![[-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0], [-1, 0, 2, 0]], ![[-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0], [-1, 0, 3, 0]], ![[-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0], [-1, 0, 4, 0]], ![[-1, 0, 5, 0], [-1, 0, 5, 0], [-1, 0, 5, 0], [-1, 0, 5, 0], [-1, 0, 5, 0], [-1, 0, 5, 0], [-1, 0, 5, 1], [-1, 0, 5, 1], [-1, 0, 5, 1], [-1, 0, 5, 1], [-1, 0, 5, 1], [-1, 0, 5, 1]]]] a b x
+
+/-- M is realised by N1 and N2 in parallel, and its outputs are `out` of their states. -/
+theorem decomposition :
+    ∀ s is i, (q1 (M.run s is), q2 (M.run s is)) = (N1.run (q1 s) is, N2.run (q2 s) is) ∧
+      M.ω (M.run s is) i = out (N1.run (q1 s) is) (N2.run (q2 s) is) i :=
+  Machine.parallel_two M N1 N2 q1 q2 out
+    (by unfold Machine.IsHom; decide) (by unfold Machine.IsHom; decide) (by decide)
+
+end Cert.machs
+strachey> load machs
+machs: system machines_hs, 3 processes, 3 inputs, 4 outputs, 2 registers
+  checked and placed on 4 cores in N us: [o] [c1] [c2] []
+strachey> run 1000 2 1
+checksum c70847514add1610  ticks=1000 lanes=2 seed=1  cores=4  reductions=482000  cycles=4647982
+  58.09 ms at 80 MHz: 34423 ticks/s
+strachey> rm machs

@@ -217,13 +217,31 @@ int hs_pick(const Part *p, u32 np, u32 n, u32 *a, u32 *b) {
 #define A_LOC(i) ((2ull << 60) | (u64)(i))
 
 typedef struct { Node *nodes; u32 n, cap; int over; } TB;
+// Nodes are hash-consed: the same operator on the same operands is one node, so identical rows
+// and columns of a table share their structure.
+#define HC_SIZE 4096
+static u16 hc[HC_SIZE];                 // node index + 1, 0 empty
+static u32 hc_hash(u64 h, u64 x, u64 y, u64 z) {
+    u64 k = h * 0x9E3779B97F4A7C15ull ^ x * 0xC2B2AE3D27D4EB4Full ^ y * 0x165667B19E3779F9ull ^ z * 0x27D4EB2F165667C5ull;
+    return (u32)(k ^ (k >> 29) ^ (k >> 47)) & (HC_SIZE - 1);
+}
 static u64 nd(TB *b, u32 natoms, u64 h, u64 x, u64 y, u64 z) {
+    if (b->n == 0) memset(hc, 0, sizeof hc);         // a new template: forget the last one's nodes
+    if (natoms < 4) z = 0;
+    u32 slot = hc_hash(h, x, y, z);
+    for (u32 probe = 0; probe < HC_SIZE && hc[slot]; ++probe, slot = (slot + 1) & (HC_SIZE - 1)) {
+        const Node *n = &b->nodes[hc[slot] - 1];
+        if (n->natoms == natoms && n->atoms[0] == h && n->atoms[1] == x && n->atoms[2] == y &&
+            (natoms < 4 || n->atoms[3] == z))
+            return A_LOC(hc[slot] - 1u);
+    }
     if (b->n == b->cap) { b->over = 1; return A_INT(0); }
     u64 *a = arena_alloc(4 * 8);
     if (!a) { b->over = 1; return A_INT(0); }
     a[0] = h; a[1] = x; a[2] = y; a[3] = z;
     b->nodes[b->n].natoms = natoms;
     b->nodes[b->n].atoms = a;
+    hc[slot] = (u16)(b->n + 1);
     return A_LOC(b->n++);
 }
 

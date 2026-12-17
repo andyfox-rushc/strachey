@@ -1,0 +1,41 @@
+-- M2 symbolic entry: machines written as states and transitions, as a state table, and `case`.
+-- No encoding is given anywhere: the states are names (an enum per machine).
+
+enum Cmd { Idle, Up, Down }
+
+-- A lift door: transitions, first match wins; with no match the state stays.
+machine door(cmd: Cmd, blocked: Bool) -> (motor: Int[-1..1], is_open: Bool) {
+  state Shut, Opening, Open, Closing
+  _       -> Opening when blocked and state == Closing
+  Shut    -> Opening when cmd == Cmd.Up
+  Opening -> Open    when cmd == Cmd.Idle
+  Open    -> Closing when cmd == Cmd.Down
+  Closing -> Shut    when cmd == Cmd.Idle
+  motor = case state of { Opening -> 1, Closing -> -1, _ -> 0 }
+  is_open = state == Open
+  assert never_moving_while_open: not (state == Open and motor != 0)
+}
+
+-- A counter mod 6 as a state table: a column per value of `inc` (false, true).
+machine six(inc: Bool) -> (q: Int[0..5], carry: Bool) {
+  state S0, S1, S2, S3, S4, S5
+  table inc {
+    S0: S0, S1
+    S1: S1, S2
+    S2: S2, S3
+    S3: S3, S4
+    S4: S4, S5
+    S5: S5, S0
+  }
+  q = case state of { S0 -> 0, S1 -> 1, S2 -> 2, S3 -> 3, S4 -> 4, _ -> 5 }
+  carry = inc and state == S5
+}
+
+system machines(cmd: Cmd, blocked: Bool, inc: Bool) -> (motor: Int[-1..1], is_open: Bool, q: Int[0..5], carry: Bool) {
+  inst d = door(cmd, blocked)
+  inst c = six(inc)
+  motor = d.motor
+  is_open = d.is_open
+  q = c.q
+  carry = c.carry
+}
