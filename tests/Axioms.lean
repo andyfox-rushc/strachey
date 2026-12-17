@@ -40,3 +40,11 @@ import Strachey
 #print axioms Strachey.Mem.applyWrites_eq
 #print axioms Strachey.Mem.later_wins
 #print axioms Strachey.Mem.read_before_write
+#print axioms Strachey.Bits.bitsum_eq
+#print axioms Strachey.Bits.and_desugar
+#print axioms Strachey.Bits.or_desugar
+#print axioms Strachey.Bits.xor_desugar
+#print axioms Strachey.Bits.shr_desugar
+#print axioms Strachey.Bits.shl_desugar
+#print axioms Strachey.Bits.cat_desugar
+#print axioms Strachey.Bits.bit_desugar
