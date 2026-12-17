@@ -1,0 +1,19 @@
+# editor and Python
+*~
+__pycache__/
+*.pyc
+
+# Weft 0.1 build outputs
+weft-0.1/runtime/weftrun
+weft-0.1/examples/*.wg
+weft-0.1/examples/*.wgo
+weft-0.1/fpga/build/
+weft-0.1/fpga/vbuild/
+weft-0.1/fpga/out*/
+
+# Strachey build outputs
+build/
+formal/.lake/
+*.o
+*.a
+*.vcd

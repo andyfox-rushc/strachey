@@ -1,0 +1,17 @@
+-- A 4-tap FIR filter. Every width is inferred from the value ranges, so the
+-- datapath cannot overflow; the final scaling is an explicit, typed saturation.
+
+type Sample = Int[-128..127]
+
+proc fir4(x: Sample) -> (y: Sample) {
+  reg x1: Sample = 0
+  reg x2: Sample = 0
+  reg x3: Sample = 0
+  reg out: Sample = 0
+  next x1 = x
+  next x2 = x1
+  next x3 = x2
+  let acc = 3*x + 5*x1 + 5*x2 + 3*x3        -- inferred Int[-2048..2032]
+  next out = sat<Sample>(acc / 16)          -- divisor range {16}: no division by 0
+  y = out
+}

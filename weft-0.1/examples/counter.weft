@@ -1,0 +1,25 @@
+-- A 4-digit decimal counter. Each digit is its own process (a parallel
+-- thread on the overlay); digits talk only through registered outputs.
+
+type Digit = Int[0..9]
+
+proc digit(inc: Bool) -> (q: Digit, carry: Bool) {
+  reg d: Digit = 0
+  reg c: Bool  = false             -- registered carry: safe to cross processes
+  let wraps = inc and d == 9
+  next d = if inc then (if d == 9 then 0 else narrow<Digit>(d + 1)) else d
+  next c = wraps
+  q = d
+  carry = c
+}
+
+system bcd4(tick: Bool) -> (d0: Digit, d1: Digit, d2: Digit, d3: Digit) {
+  inst u0 = digit(tick)
+  inst u1 = digit(u0.carry)
+  inst u2 = digit(u1.carry)
+  inst u3 = digit(u2.carry)
+  d0 = u0.q
+  d1 = u1.q
+  d2 = u2.q
+  d3 = u3.q
+}

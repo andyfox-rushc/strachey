@@ -1,0 +1,31 @@
+We normally compile Verilog or VHDL to bitstreams to run on an fpga. This is painful and hard. As hard as chip design.
+
+This idea it to develop a means of interpreting a design language which allows easy porting between FPGAs.
+
+Here are the key ideas:
+
+1.No placement and routing cycle is needed. The design language is functionally reduced on the FPGA fabric and evaluated by interpretation.
+
+2. The FPGA interpreter can be run interactively on the FPGA using a prompt on the host over a USB (or other connection). 
+
+HDL's have weak support for types. Can we make the design description have high level types and not commit to a particular binary number system ?  I specifically want the user to have the option to either use a binary number system (eg 2's complement) or leave the numbers symbolic.
+
+The idea here is we translate HDL's to a graph form which we execute in parallel on the FPGA. The FPGA acts as an interpreter. 
+
+
+We require the graph to be formally defined with proveably correct semantics. We want the graph to be executable on a host, albeit slower than on the FPGA. We want to be able to prove properties on the graph. We want the graph to execute at natively very fast speeds on the FPGA. We want the graph to allow the execution of symbolic representations not just operators on binary.
+
+Please design a functional language for representing designs for execution by interpration on the FPGA. Provide a run time execution model for running the language on the host x86 machine. The system needs to comprise:
+
+1. The formal definition of the language. Please if possible use a model which can be straightforwardly translated to a machine proveable form.
+2. The run time execution unit. This should be a C++ environment which allows the language model to be run on the host.
+3. The FPGA execution unit. This should load up design descriptions written in the formal language and execute them orders of magnitude faster than the host exeuction unit. We want the FPGA execution unit and the host to communicate over usb.
+4. A device driver for interfacing with the FPGA. This should allow the host to send commands to the FPGA, start, stop and interrogate programs.
+5. A run time system which runs on the FPGA. THis should allow a prompt to appear on the host FPGA so that the user can simply interact with the FPGA in the same manner as a functional design interpreter.
+
+6. The formal representation should be simple and very clean. It should allow transformations (like Mary Sheeran's uFP) to be performed which enable the representation to be optimized to make use of the FPGA resources.
+
+
+7. My target FPGA is the AC701 evaluation kit. But we will need to have the ability to run the language descriptions on any FPGA (eg Altera, Gowin etc).
+
+
