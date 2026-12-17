@@ -78,9 +78,9 @@ Each milestone cuts through all components at increasing scale. Each ends with a
 
 ### M0: groundwork
 - Repository: `~/language_ideas/strachey` (GitHub `andyfox-rushc/strachey`); the prototype imported into `strachey-0.1/` without build outputs and renamed from Weft throughout. *(done 2026-12-16)*
-- Install Lean 4 (elan) and Z3 (Z3 needs `sudo apt install z3`, which the user runs).
-- Create the layout above, plus top-level `make` / CMake targets.
-- Write `spec/strachey-core.md` v0.1: FCore syntax, types and synchronous semantics, and partitions with the decomposition theorem stated. Draft the `.sti` image format.
+- Install Lean 4 (elan) and Z3 (Z3 needs `sudo apt install z3`, which the user runs). *(Lean 4.37.0 + Mathlib done 2026-12-16; Z3 pending)*
+- Create the layout above, plus top-level `make` / CMake targets. *(top-level `make check` done; `cpp/`, `rtl/`, `platform/` arrive with their M1 code)*
+- Write `spec/strachey-core.md` v0.1: FCore syntax, types and synchronous semantics, and partitions with the decomposition theorem stated. Draft the `.sti` image format. *(done 2026-12-16)*
 - **Accept:** a clean repository; the prototype's 26 tests green; empty Lean, C++ and RTL builds succeed in CI-style `make check`.
 
 ### M1: the thin slice (the thesis at small scale)
@@ -88,7 +88,7 @@ One design carries everything: the `Mod[1001]` multiply–accumulate, written on
 
 | part | M1 scope |
 |---|---|
-| 1 formal | Lean: FCore subset (ints, mods, bools, `case`, `reg`); the tick semantics; **the decomposition theorem** in general form (substitution-property partitions with meet = identity ⇒ parallel realisation), and the CRT instance discharging the `mac` decomposition. |
+| 1 formal | Lean: FCore subset (ints, mods, bools, `case`, `reg`); the tick semantics; **the decomposition theorem** in general form (substitution-property partitions with meet = identity ⇒ parallel realisation), and the CRT instance discharging the `mac` decomposition. *Done 2026-12-16: Theorem 7 (lattice and quotient-function forms) and the CRT instance, standard axioms only. Remaining: FCore syntax and tick semantics in Lean.* |
 | 2 host | C++: a parser for the M1 subset → FCore → `.sti`; a template-instantiation **reducer**; the stimulus and checksum discipline; `strachey run`. |
 | 3 FPGA engine | Verilog: a **parallel graph-reduction engine** with 1–4 cores over a shared banked heap in BRAM, a tick barrier and simple work distribution. It runs in Verilator first. |
 | 4 driver | `libstracheydev`: framed protocol (load, run, status, read) over pty-sim and UART. |
