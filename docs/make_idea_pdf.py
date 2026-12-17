@@ -200,7 +200,7 @@ def build(out):
     TW = A4[0] - 40 * mm
     s = []
     s.append(P("Strachey: interpreting hardware designs on an FPGA", h1))
-    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  with progress to M3", sub))
+    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  with progress to M4", sub))
 
     s.append(P("The language is named <b>Strachey</b>, after Christopher Strachey (1916–1975), the English "
                "computer scientist who, with Dana Scott, founded denotational semantics: the idea that a program "
@@ -559,7 +559,7 @@ def build(out):
                "<font name='Mono'>docs/plan.md</font>.", body))
 
     s.append(P("Progress so far", h2))
-    s.append(P("The plan (<font name='Mono'>docs/plan.md</font>) has milestones M0–M7. Status on 16 December 2026:", body))
+    s.append(P("The plan (<font name='Mono'>docs/plan.md</font>) has milestones M0–M7. Status on 17 December 2026:", body))
     s.append(table([
         ["Milestone", "Status"],
         ["M0 foundations",
@@ -588,7 +588,14 @@ def build(out):
          "space\u2013time folding), the memory and bit-operator desugarings, and sharing and folding in elaboration. "
          "<font name='Mono'>decompose</font> can be asked for in the source. <i>Still open:</i> value representation "
          "declarations, abstract types, surface \u03bcFP combinators, memories in block RAM (M4)."],
-        ["M4\u2013M7", "Not started: faster engine, logic decomposition, other vendors, HDL front end, processor array."],
+        ["M4 parallel performance",
+         "<b>In progress.</b> The Lean semantics evaluates a template\u2019s locals in order, so the new core streams them "
+         "through a six-stage pipeline with forwarding, about one node a cycle. A radix-16 divider and shared code tables "
+         "come with it. Per core the engine is 2.5\u20135\u00d7 faster than in M1, and an 8-core AC701 build meets 80 MHz "
+         "after placement. On a 64-cell ring, 8 cores run 1.3\u00d7 faster than one host thread. On small designs the "
+         "engine is still 3\u201311\u00d7 slower, because per-tick control and modular multiplies dominate. "
+         "<i>Finding:</i> the \u2265\u2009100\u00d7 ambition is far off; the next steps are known and measured."],
+        ["M5\u2013M7", "Not started: logic decomposition, other vendors, HDL front end, processor array."],
     ], [TW * 0.24, TW * 0.76]))
 
     s.append(P("Background reading", h2))
@@ -612,7 +619,7 @@ def build(out):
     def footer(canv, doc_):
         canv.saveState()
         canv.setFont("Sans", 7.5); canv.setFillColor(MUTED)
-        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M3)")
+        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M4)")
         canv.drawRightString(A4[0] - 20 * mm, 10 * mm, f"{doc_.page}")
         canv.restoreState()
 

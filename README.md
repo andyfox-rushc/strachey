@@ -19,10 +19,10 @@ The language is named after Christopher Strachey (1916–1975).
 | `firmware/` | `strachey-mon`, the **FPGA-resident prompt** (`strachey>`): loads, steps, pokes and runs `.sti` images on the engine; builds minimal machines from regular expressions; reads a design's machine off the engine, finds its Hartmanis–Stearns lattice and parallel or serial decomposition, and prints a Lean certificate for it; shows a design's step as symbolic terms |
 | `platform/` | thin per-FPGA layers: `verilator` (simulation, 1/2/4 cores and the UART path), `ac701` (AMD Artix-7, Vivado), `gowin` (Yosys synthesis and gate-level simulation) |
 | `examples/` | `mac.strachey` (M1: the `Mod[1001]` multiply–accumulate that `decompose` splits into 7/11/13 lanes); `machines.strachey` (M2: machines entered as states and transitions, and as a state table); M3: `mac_split.strachey` (the decomposition asked for in the source), `fifo.strachey` (memories), `bits.strachey` (`Bits[n]` and its operators) |
-| `tests/` | conformance: `check_axioms.sh`; `m1/run.sh` (host tools, `decompose`); `m1/executors.sh` (one `.sti` on every executor); `m2/run.sh` (a scripted prompt transcript, in Verilator or on a board, with the FPGA's Lean certificates checked); `m2/smt.sh` (Z3 against the explicit-state model checker); `m3/front.sh` (the C++ front end against the prototype, on examples, the prototype's test sources and random programs), `m3/mem.sh` and `m3/bits.sh` (memories and `Bits[n]` against independent models) |
+| `tests/` | conformance: `check_axioms.sh`; `m1/run.sh` (host tools, `decompose`); `m1/executors.sh` (one `.sti` on every executor); `m2/run.sh` (a scripted prompt transcript, in Verilator or on a board, with the FPGA's Lean certificates checked); `m2/smt.sh` (Z3 against the explicit-state model checker); `m3/front.sh` (the C++ front end against the prototype, on examples, the prototype's test sources and random programs), `m3/mem.sh` and `m3/bits.sh` (memories and `Bits[n]` against independent models); `m4/run.sh` (the engine's divider, random programs on 1 and 4 cores, the first failure across cores) and `m4/bench.sh` (ticks/s, host against engine) |
 | `strachey-0.1/` | the first prototype, Strachey 0.1 (originally written under the working name *Weft*): typed language, model checker, C host runtime, 16-PE AC701 overlay. See `strachey-0.1/README.md`; run `make test` there. |
 
-`make check` builds the proofs and verifies they use only Lean's standard axioms, runs the prototype's tests, builds the C++ host, the Lean oracle and the Verilator engines, and runs the M1 acceptance tests. It also runs the M2 prompt transcript. It needs Lean 4 via [elan](https://github.com/leanprover/elan), Verilator, Python 3 and a RISC-V GCC (`riscv64-unknown-elf-gcc`). `make gowin` and `make ac701` run the slower vendor builds.
+`make check` builds the proofs and verifies they use only Lean's standard axioms, runs the prototype's tests, builds the C++ host, the Lean oracle and the Verilator engines, and runs the acceptance tests of M1 to M4, including the M2 prompt transcript. It needs Lean 4 via [elan](https://github.com/leanprover/elan), Verilator, Python 3 and a RISC-V GCC (`riscv64-unknown-elf-gcc`). `make gowin` and `make ac701` run the slower vendor builds.
 
 The M1 flow, on the decomposition example (since M3 the C++ tools read `.strachey` sources directly):
 
@@ -57,6 +57,18 @@ proc p(push: Bool, d: Bits[8], s: Int[0..7]) -> (q: Bits[8], r: Bits[8]) {
 ```
 
 Memories and `Bits[n]` are desugared into the core (registers, mux trees and exact integer arithmetic), so every executor runs them unchanged: the host, the Lean oracle, the engine RTL and the board. Lean proves each desugaring exact (`formal/Strachey/Mem.lean`, `Bits.lean`), and the tests compare them with independent models. Mapping memories to block RAM in the engine comes with M4.
+
+## A faster engine (M4, in progress)
+
+The Lean semantics evaluates a template's locals in order, and every operator is strict. So each engine core streams a template's nodes through a six-stage pipeline with forwarding, and finishes about one node a cycle (`rtl/engine/strachey_core.v`). Multiplies and divisions go to a sequential unit with a radix-16 divider. Per core this is 2.5–5× faster than M1's engine. An 8-core AC701 build meets 80 MHz after placement (`make -C platform/ac701 analyse NCORES=8`) and fills 98% of the block RAM.
+
+```
+make m4                                   # divider, engine fuzz, first failure across cores
+make -C platform/verilator build/engine_sim_8
+tests/m4/bench.sh 1 4 8                   # ticks/s: host (1 thread) against 1, 4, 8 cores
+```
+
+On a 64-cell ring, 8 cores run at 45,000 ticks/s, 1.3× one host thread. On small designs the engine is still 3–11× slower than the host: the per-tick control and modular multiplies dominate there. `docs/plan.md` has the full table and the next steps.
 
 ## The prompt on the FPGA (M2)
 
