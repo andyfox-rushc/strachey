@@ -1,11 +1,5 @@
 # M2 acceptance: the FPGA-resident prompt. Run by tests/m2/run.sh in Verilator (the AC701's
 # configuration) and, with STRACHEY_DEVICE, on the board; the transcripts must be identical.
-strachey> info
-strachey-mon 0.2  (PicoRV32 monitor next to the engine)
-engine: interface 0.2, 4 cores at 80 MHz
-  per core: code 2048 nodes, root 2048 atoms, 256 templates/types, heap 1024, jobs 2048 words
-  state 2048 words, outputs 1024 slots, 256 system inputs/outputs
-monitor: image store 0 of 49152 bytes, arena 0 of 98304 bytes
 strachey> ls
   counter       856 bytes  4-digit decimal counter, a process per digit
   traffic      1760 bytes  junction controller: enum phases, two safety asserts
@@ -18,6 +12,12 @@ strachey> ls
 strachey> load traffic
 traffic: system junction_sys, 1 process, 2 inputs, 2 outputs, 2 registers
   checked and placed on 4 cores in N us: [u] [] [] []
+strachey> info
+strachey-mon 0.2  (PicoRV32 monitor next to the engine)
+engine: interface 0.2, 4 cores at 80 MHz
+  per core: code 2048 nodes, root 2048 atoms, 256 templates/types, heap 1024, jobs 2048 words
+  state 2048 words, outputs 1024 slots, 256 system inputs/outputs
+monitor: image store 0 of 49152 bytes, arena 2128 of 98304 bytes
 strachey> show
 system junction_sys (image traffic)
   input  car_ns       Bool  = false
@@ -237,3 +237,4 @@ machine of ends: 4 reachable states x 2 input combinations, evaluated on the eng
 SP partitions (Hartmanis-Stearns), besides 0 and 1: 1
   p0   2 blocks  {q0 q2}{q1}
   no two of them meet in 0: no parallel decomposition
+strachey> rm ends

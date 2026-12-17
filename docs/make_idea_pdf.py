@@ -577,8 +577,8 @@ def build(out):
          "USB-UART: load, step, set, peek, poke, watch and run images, with values shown in their types and "
          "asserts reported by name. Regular expressions become minimal machines on the FPGA. The prompt reads a "
          "design’s machine off the engine, minimises it, lists its SP-partition lattice and builds a parallel "
-         "decomposition, checked by checksum (see the session above). A 49-command transcript is checked "
-         "in simulation. <i>Next:</i> the transcript on the board, <font name='Mono'>machine</font> syntax, per-instance "
+         "decomposition, checked by checksum (see the session above). A 50-command transcript is identical "
+         "in simulation and on the AC701. <i>Next:</i> <font name='Mono'>machine</font> syntax, per-instance "
          "Lean certificates, serial decomposition, symbolic values and Z3."],
         ["M3–M7", "Not started: full language and C++ front end, faster engine, logic decomposition, other vendors, processor array."],
     ], [TW * 0.24, TW * 0.76]))

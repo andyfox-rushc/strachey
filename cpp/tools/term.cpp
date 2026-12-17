@@ -149,11 +149,20 @@ std::string put(Line& line, const std::string& file, std::string name, int timeo
     std::string after;
     while (acked < lines) {
         while (sent < lines && sent - acked < 8) { line.send(b.substr(sent * 76, 76) + "\r"); ++sent; }
-        std::string r = line.wait_for(".", timeout_ms);
-        acked += 1;
-        after += r.substr(0, r.size() - 1);    // anything else the prompt said
+        // One read may hold several acknowledgements (a board sends them in bursts), and after
+        // the last one the prompt's report may follow at once.
+        std::string r = line.wait_for(".", timeout_ms, kPrompt);
+        for (char c : r) {
+            if (c == '.' && acked < lines) ++acked;
+            else after += c;                   // anything else the prompt said
+        }
+        if (acked < lines && after.size() >= std::strlen(kPrompt) &&
+            after.compare(after.size() - std::strlen(kPrompt), std::string::npos, kPrompt) == 0)
+            break;                             // the prompt gave up (and said why)
     }
-    got = after + line.wait_for(kPrompt, timeout_ms + static_cast<int>(bytes.size()));
+    got = after;
+    if (got.size() < std::strlen(kPrompt) || got.compare(got.size() - std::strlen(kPrompt), std::string::npos, kPrompt) != 0)
+        got += line.wait_for(kPrompt, timeout_ms + static_cast<int>(bytes.size()));
     std::string report = strip_cr(got.substr(0, got.size() - std::strlen(kPrompt)));
     while (!report.empty() && (report[0] == '\n' || report[0] == '.')) report.erase(0, 1);
     return report;

@@ -1,8 +1,8 @@
 # M2 acceptance: the FPGA-resident prompt. Run by tests/m2/run.sh in Verilator (the AC701's
 # configuration) and, with STRACHEY_DEVICE, on the board; the transcripts must be identical.
-info
 ls
 load traffic
+info
 show
 step 3
 set car_ew true
@@ -50,3 +50,4 @@ load traffic
 lattice
 regex ends (a|b)*abb over ab
 lattice
+rm ends
