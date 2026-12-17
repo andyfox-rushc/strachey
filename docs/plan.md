@@ -102,7 +102,7 @@ One design carries everything: the `Mod[1001]` multiply–accumulate, written on
   - The second-platform build synthesises and its simulation matches.
   - The decomposed `mac` equals the undecomposed one, by checksum and by proof.
 - **Measure, not target:** ticks per second on each executor. This is the first honest data point on reduction-engine speed.
-- **Status 2026-12-16:** every acceptance item holds except the run on the AC701 itself, which needs the board attached (its bitstream is built). `tests/m1/executors.sh` runs the same `.sti` files on the host (1 and 4 threads), the Lean oracle, the engine at 1, 2 and 4 cores, the UART path and the Gowin gate-level netlist, and all agree, including on the first failure.
+- **Status 2026-12-16: M1 complete.** Every acceptance item holds, including on the AC701 itself (programmed over JTAG with a Platform Cable USB II; host link over the CP2103 attached to WSL with usbipd-win). On the board, a 100,000-tick `mac_rns` run took 66.5M cycles (120,000 ticks/s at 80 MHz), exactly as the Verilator cycle count predicted. `STRACHEY_DEVICE=/dev/ttyUSB0 tests/m1/executors.sh` runs the same `.sti` files on the host (1 and 4 threads), the Lean oracle, the engine at 1, 2 and 4 cores, the UART path, the AC701 and the Gowin gate-level netlist, and all agree, including on the first failure.
 - **Measured** (`ring` of 64 processes; `mac_rns` of 5), ticks per second:
 
   | executor | ring64 | mac_rns |
