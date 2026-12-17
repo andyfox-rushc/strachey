@@ -1348,7 +1348,7 @@ public:
                 return b.cnst(tint(v, v), v);
             }
             int l = expr(e->a, sc, env), r = expr(e->b, sc, env);
-            if (e->op == "&" || e->op == "|" || (e->op == "xor" && (is(b.ty(l), Kind::Mod) || is(b.ty(r), Kind::Mod))))
+            if (e->op == "&" || e->op == "|" || (e->op == "xor" && (is(b.ty(l), Kind::Mod) || is(b.ty(r), Kind::Mod)) && !is(b.ty(l), Kind::Bool) && !is(b.ty(r), Kind::Bool)))
                 return bitwise(e->op, l, r, b, e->line);
             if (e->op == "<<" || e->op == ">>") return shift(e->op == "<<", l, r, b, e->line);
             if (e->op == ">" || e->op == ">=")
