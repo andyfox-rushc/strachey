@@ -200,7 +200,7 @@ def build(out):
     TW = A4[0] - 40 * mm
     s = []
     s.append(P("Strachey: interpreting hardware designs on an FPGA", h1))
-    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  with progress to M2", sub))
+    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  with progress to M3", sub))
 
     s.append(P("The language is named <b>Strachey</b>, after Christopher Strachey (1916–1975), the English "
                "computer scientist who, with Dana Scott, founded denotational semantics: the idea that a program "
@@ -580,7 +580,15 @@ def build(out):
          "checks. It shows a design\u2019s step as symbolic terms, cross-checked against the engine. On the host, Z3 proves asserts by "
          "k-induction or gives the shortest counterexample, in agreement with the explicit model checker. <i>Deferred to M4:</i> "
          "symbolic reduction in the engine hardware."],
-        ["M3–M7", "Not started: full language and C++ front end, faster engine, logic decomposition, other vendors, processor array."],
+        ["M3 the language and proofs at full size",
+         "<b>Acceptance items hold in simulation.</b> The C++ front end reads the whole language and gives graphs "
+         "byte-identical to the prototype\u2019s, checked on all examples, its test sources and 1000 random programs. "
+         "Memories and <font name='Mono'>Bits[n]</font> HDL operators work on every executor and match independent "
+         "models. Lean proves two\u2019s complement and RNS refinement, the \u03bcFP laws (fusion, retiming, "
+         "space\u2013time folding), the memory and bit-operator desugarings, and sharing and folding in elaboration. "
+         "<font name='Mono'>decompose</font> can be asked for in the source. <i>Still open:</i> value representation "
+         "declarations, abstract types, surface \u03bcFP combinators, memories in block RAM (M4)."],
+        ["M4\u2013M7", "Not started: faster engine, logic decomposition, other vendors, HDL front end, processor array."],
     ], [TW * 0.24, TW * 0.76]))
 
     s.append(P("Background reading", h2))
@@ -604,7 +612,7 @@ def build(out):
     def footer(canv, doc_):
         canv.saveState()
         canv.setFont("Sans", 7.5); canv.setFillColor(MUTED)
-        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M2)")
+        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M3)")
         canv.drawRightString(A4[0] - 20 * mm, 10 * mm, f"{doc_.page}")
         canv.restoreState()
 

@@ -13,21 +13,21 @@ The language is named after Christopher Strachey (1916–1975).
 | `docs/strachey-idea-summary.pdf` | the agreed summary of the idea (built by `docs/make_idea_pdf.py`) |
 | `docs/plan.md` | the implementation plan: milestones M0–M7, with progress and measurements |
 | `spec/strachey-core.md` | the core definition: FCore, its synchronous meaning, partitions and the decomposition theorem, the portable image format `.sti` |
-| `formal/` | Lean 4: Theorem 7 (parallel decomposition), the `Mod[1001]` → 7/11/13 instance, FCore images and their tick semantics (`Strachey/Sti.lean`, `Image.lean`), and the executable **Lean oracle** (`lake exe strachey-oracle x.sti`) |
-| `cpp/` | the C++ host: `.sti` encoder and decoder, the graph reducer, `decompose`, `prove` (Z3: bounded model checking and k-induction), `libstracheydev` (loads and runs images on an engine), the prompt (`strachey repl`) and the FPGA terminal (`strachey term`) |
+| `formal/` | Lean 4: Theorem 7 (parallel decomposition), the `Mod[1001]` → 7/11/13 instance, serial decomposition, FCore images and their tick semantics (`Strachey/Sti.lean`, `Image.lean`), the executable **Lean oracle** (`lake exe strachey-oracle x.sti`), and for M3: two's complement and RNS refinement (`Repr.lean`), μFP laws (`Mu.lean`), memories (`Mem.lean`), the `Bits[n]` operators (`Bits.lean`) and elaboration soundness for sharing and folding (`Elab.lean`) |
+| `cpp/` | the C++ host: the **front end** (`.strachey` → graph; byte-identical to the prototype's), `.sti` encoder and decoder, the graph reducer, `decompose`, `prove` (Z3: bounded model checking and k-induction), `libstracheydev` (loads and runs images on an engine), the prompt (`strachey repl`) and the FPGA terminal (`strachey term`) |
 | `rtl/` | the **parallel graph-reduction engine** (`rtl/engine/`, register map in `engine_map.md`), the UART and host link (`rtl/link/`), the monitor SoC (`rtl/soc/`, a vendored PicoRV32) and the vendor-independent unit `strachey_engine_system.v` |
 | `firmware/` | `strachey-mon`, the **FPGA-resident prompt** (`strachey>`): loads, steps, pokes and runs `.sti` images on the engine; builds minimal machines from regular expressions; reads a design's machine off the engine, finds its Hartmanis–Stearns lattice and parallel or serial decomposition, and prints a Lean certificate for it; shows a design's step as symbolic terms |
 | `platform/` | thin per-FPGA layers: `verilator` (simulation, 1/2/4 cores and the UART path), `ac701` (AMD Artix-7, Vivado), `gowin` (Yosys synthesis and gate-level simulation) |
-| `examples/` | `mac.strachey` (M1: the `Mod[1001]` multiply–accumulate that `decompose` splits into 7/11/13 lanes); `machines.strachey` (M2: machines entered as states and transitions, and as a state table) |
-| `tests/` | conformance: `check_axioms.sh`; `m1/run.sh` (host tools, `decompose`); `m1/executors.sh` (one `.sti` on every executor); `m2/run.sh` (a scripted prompt transcript, in Verilator or on a board, with the FPGA's Lean certificates checked); `m2/smt.sh` (Z3 against the explicit-state model checker) |
+| `examples/` | `mac.strachey` (M1: the `Mod[1001]` multiply–accumulate that `decompose` splits into 7/11/13 lanes); `machines.strachey` (M2: machines entered as states and transitions, and as a state table); M3: `mac_split.strachey` (the decomposition asked for in the source), `fifo.strachey` (memories), `bits.strachey` (`Bits[n]` and its operators) |
+| `tests/` | conformance: `check_axioms.sh`; `m1/run.sh` (host tools, `decompose`); `m1/executors.sh` (one `.sti` on every executor); `m2/run.sh` (a scripted prompt transcript, in Verilator or on a board, with the FPGA's Lean certificates checked); `m2/smt.sh` (Z3 against the explicit-state model checker); `m3/front.sh` (the C++ front end against the prototype, on examples, the prototype's test sources and random programs), `m3/mem.sh` and `m3/bits.sh` (memories and `Bits[n]` against independent models) |
 | `strachey-0.1/` | the first prototype, Strachey 0.1 (originally written under the working name *Weft*): typed language, model checker, C host runtime, 16-PE AC701 overlay. See `strachey-0.1/README.md`; run `make test` there. |
 
 `make check` builds the proofs and verifies they use only Lean's standard axioms, runs the prototype's tests, builds the C++ host, the Lean oracle and the Verilator engines, and runs the M1 acceptance tests. It also runs the M2 prompt transcript. It needs Lean 4 via [elan](https://github.com/leanprover/elan), Verilator, Python 3 and a RISC-V GCC (`riscv64-unknown-elf-gcc`). `make gowin` and `make ac701` run the slower vendor builds.
 
-The M1 flow, on the decomposition example:
+The M1 flow, on the decomposition example (since M3 the C++ tools read `.strachey` sources directly):
 
 ```
-cd strachey-0.1 && python3 -m strachey compile ../examples/mac.strachey -o /tmp/mac.sg && cd ..
+cpp/build/strachey sg examples/mac.strachey > /tmp/mac.sg                    # the core graph
 cpp/build/strachey decompose /tmp/mac.sg --inst u --by 7,11,13 -o /tmp/mac_rns.sg
 cpp/build/strachey compile /tmp/mac_rns.sg -o /tmp/mac_rns.sti
 cpp/build/strachey run /tmp/mac_rns.sti --ticks 1000 --threads 4          # host graph reducer
@@ -37,6 +37,26 @@ cpp/build/strachey run /tmp/mac_rns.sti --device /dev/ttyUSB0 --ticks 1000  # a 
 ```
 
 All of them print the same checksum, which is also the checksum of the undecomposed `/tmp/mac.sg`.
+
+## The language at full size (M3)
+
+The C++ front end (`cpp/src/front.cpp`) reads the whole language. It produces byte-identical graphs to the prototype's elaborator on every example, on every source the prototype's tests elaborate, and on 1000 random programs (rejections included, with the same messages). M3 adds the following:
+
+```strachey
+proc p(push: Bool, d: Bits[8], s: Int[0..7]) -> (q: Bits[8], r: Bits[8]) {
+  mem buf: Bits[8][16] = 0               -- a memory: a read sees the words before this
+  reg wp: Int[0..15] = 0                 -- tick's writes; of two writes to one word,
+  write buf[wp] = d when push            -- the later statement wins
+  next wp = wrap<Int[0..15]>(wp + 1)
+  let x = buf[wp]
+  q = (x >> s) xor ~d & cat(x[3..0], d[7..4])   -- Bits[n] = Mod[2^n], HDL operators:
+  r = if x[0] then x << 1 else d                -- & | xor ~ << >> x[i] x[h..l] cat
+}
+-- and in a system, the proved RNS split, applied while compiling (examples/mac_split.strachey):
+--   decompose u by {mod 7, mod 11, mod 13}
+```
+
+Memories and `Bits[n]` are desugared into the core (registers, mux trees and exact integer arithmetic), so every executor runs them unchanged: the host, the Lean oracle, the engine RTL and the board. Lean proves each desugaring exact (`formal/Strachey/Mem.lean`, `Bits.lean`), and the tests compare them with independent models. Mapping memories to block RAM in the engine comes with M4.
 
 ## The prompt on the FPGA (M2)
 

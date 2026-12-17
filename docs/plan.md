@@ -164,6 +164,21 @@ One design carries everything: the `Mod[1001]` multiply–accumulate, written on
 - **Memories** (`mem`, with a defined read-during-write order) on host and engine.
 - **Elaboration soundness** in Lean for the terminating fragment.
 - **Accept:** every prototype example runs on the new toolchain with checksums matching Strachey 0.1; the representation and μFP laws used by the tools are proved; memories work on all executors.
+- **Status 2026-12-17: the acceptance items hold in simulation; some planned pieces remain.**
+  - *Front end.* `cpp/src/front.cpp` ports the prototype's parser and elaborator (with M2's machine, state-table and `case` syntax) and keeps its order of node creation, so the graphs are byte-identical. `tests/m3/front.sh` checks this on every example, on every source the prototype's unit tests elaborate (21 graphs, and 12 rejections with the same message), and on 1000 random programs (`tests/m3/fuzz.py`: about 400 graphs and 600 rejections agree). Runs straight from `.strachey` give Strachey 0.1's golden checksums. Every C++ tool and the REPL read sources directly.
+  - *Memories.* `mem NAME: T[N] = init`, reads `NAME[a]`, writes `write NAME[a] = v when c`. A read sees the words before this tick's writes, and of two writes to one word in a tick the later statement wins. Addresses are checked statically by range inference. The front end turns a memory into N registers, a balanced mux tree per read and per-word write enables, so every executor runs memories with no format change. `examples/fifo.strachey` (a FIFO and a two-port register file) matches an independent array model (`tests/m3/mem.sh`, with two wrong semantics as negative controls). It agrees on host, Lean oracle, engine RTL (1/2/4 cores) and the UART path, and Z3 proves the FIFO's assert. `formal/Strachey/Mem.lean` proves the desugaring is "a register of function type".
+  - *`Bits[n]`* (1..48) is `Mod[2ⁿ]` with `&`, `|`, `xor`, `~`, `<<`, `>>` (constant or variable amounts), `x[i]`, `x[h..l]` and `cat`. These are desugared into exact integer arithmetic. They match Python's bit operators on `examples/bits.strachey` (with a Galois LFSR) and on 300 random expression trees (`tests/m3/bits.sh`), and agree on every executor. `formal/Strachey/Bits.lean` proves each desugaring exact.
+  - *Representations.* `formal/Strachey/Repr.lean` proves that two's complement and RNS refine the integer datapath (any ring-map representation commutes with evaluation), that range inference is sound, and that decoding is exact when the inferred range fits the window: `twos_refine`, `twos_slt`, `rns_refine`. In the source, `decompose u by {mod 7, mod 11, mod 13}` applies the proved RNS split while compiling (`examples/mac_split.strachey`). It gives the same graph as the `decompose` tool and an unchanged checksum.
+  - *μFP.* `formal/Strachey/Mu.lean`: `lift`, `μ`, `delay`, `⨾`, `‖`, `map`, `row` and `col` on machines, with their laws: `⨾` associative with unit, `‖`/`⨾` interchange, map fusion, retiming, delay lines, space–time folding, and row and column splitting.
+  - *Elaboration soundness.* `formal/Strachey/Elab.lean`: building expression trees into a graph with hash-consing and constant folding preserves meaning (`build_sound`).
+  - *Lean*: 52 theorems in the axiom check, standard axioms only.
+  - *Not yet done:*
+    - `as twos`/`as rns(…)` declarations on values. Two's complement has no executable effect until native lowering; RNS is reached through `decompose`.
+    - Abstract types.
+    - μFP combinators in the surface language (they need vectors or generators).
+    - Memories in the engine's block RAM rather than registers (with M4's engine work).
+    - Soundness proofs for inlining, path conditions and dead-node removal.
+    - A board run of the M3 examples. The M2 board run of the final firmware was interrupted, because an interactive `strachey term` session held the serial port.
 
 ### M4: parallel performance
 - Scale the engine: more cores (as many as the AC701 allows), a better work distribution (spark pools, work stealing), heap banking, a parallel or generational collector, and a heap in the AC701's DDR3 through the platform layer for large designs.
