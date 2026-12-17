@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
 #include <thread>
@@ -65,7 +66,13 @@ public:
         put(addr, 4);
         flush();
         u8 b[8];
-        recv(b, 8, 5000);
+        try {
+            recv(b, 8, timeout_ms_);
+        } catch (const Error& e) {
+            std::ostringstream m;
+            m << e.what() << " reading engine word 0x" << std::hex << addr;
+            throw Error(m.str());
+        }
         u64 v = 0;
         for (int i = 7; i >= 0; --i) v = (v << 8) | b[i];
         return v;
@@ -99,26 +106,47 @@ private:
             if (k > 0) got += static_cast<std::size_t>(k);
         }
     }
-    // A few pings, then drain (console output from the prompt, stale replies), then one ping
-    // that must be answered. A stray byte left over is at worst one console character.
+    // A few pings, then drain (console output from the prompt, stale replies), then a ping that
+    // must be answered and a read of the engine's magic word, which proves the byte stream is
+    // aligned: a slow device (a simulation) can still be sending replies to the first pings.
+    // If it is not, drain longer and try again.
     void sync() {
         u8 junk[256];
         for (int i = 0; i < 4; ++i) { buf_.push_back(kDle); buf_.push_back('P'); }
         flush();
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        pollfd p{fd_, POLLIN, 0};
-        while (::poll(&p, 1, 20) > 0 && ::read(fd_, junk, sizeof junk) > 0) {}
-        buf_.push_back(kDle);
-        buf_.push_back('P');
-        flush();
-        u8 c = 0;
-        recv(&c, 1, 3000);
-        if (c != 'p') throw Error(path_ + ": unexpected reply to ping");
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            const int quiet = 20 << (2 * attempt);   // 20 ms .. 5 s
+            std::this_thread::sleep_for(std::chrono::milliseconds(quiet));
+            pollfd p{fd_, POLLIN, 0};
+            while (::poll(&p, 1, quiet) > 0 && ::read(fd_, junk, sizeof junk) > 0) {}
+            buf_.push_back(kDle);
+            buf_.push_back('P');
+            flush();
+            u8 c = 0;
+            recv(&c, 1, timeout_ms_);
+            if (c != 'p') continue;
+            buf_.push_back(kDle);
+            buf_.push_back('R');
+            put(reg::kMagic, 4);
+            flush();
+            u8 b[8];
+            recv(b, 8, timeout_ms_);
+            u64 v = 0;
+            for (int i = 7; i >= 0; --i) v = (v << 8) | b[i];
+            if (v == reg::kMagicValue) return;
+        }
+        throw Error(path_ + ": cannot synchronise with the engine (unexpected replies to ping)");
     }
 
     std::string path_;
     int fd_ = -1;
     std::vector<u8> buf_;
+    // a reply waits behind every byte sent before it; a simulated board is much slower than a
+    // real one, so its tests raise this (STRACHEY_TIMEOUT_MS)
+    int timeout_ms_ = [] {
+        const char* e = std::getenv("STRACHEY_TIMEOUT_MS");
+        return e ? std::max(100, std::atoi(e)) : 5000;
+    }();
 };
 
 }  // namespace

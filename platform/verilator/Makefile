@@ -21,7 +21,7 @@ CFLAGS := -std=c++20 -O2 -I$(ROOT)/cpp/include
 BUILD  := build
 $(shell mkdir -p build)
 
-all: $(BUILD)/engine_sim_1 $(BUILD)/engine_sim_2 $(BUILD)/engine_sim_4 $(BUILD)/uart_sim
+all: $(BUILD)/engine_sim_1 $(BUILD)/engine_sim_2 $(BUILD)/engine_sim_4 $(BUILD)/uart_sim $(BUILD)/div_test
 
 $(LIB):
 	$(MAKE) -C $(ROOT)/cpp
@@ -42,6 +42,13 @@ $(BUILD)/uart_sim: uart_sim.cpp $(SYSTEM) $(RTL)/engine/strachey_engine_defs.vh 
 	  --top-module strachey_engine_system --Mdir $(BUILD)/obj_uart \
 	  -CFLAGS "-O2 -std=c++17" -o uart_sim $(SYSTEM) $(abspath uart_sim.cpp)
 	cp $(BUILD)/obj_uart/uart_sim $@
+
+# the engine's divider alone, against 128-bit integer arithmetic (tests/m4)
+$(BUILD)/div_test: div_test.cpp $(RTL)/engine/strachey_div.v
+	verilator $(VFLAGS) --top-module strachey_div --Mdir $(BUILD)/obj_div \
+	  -MAKEFLAGS "CFG_CXXFLAGS_STD_NEWEST=-std=c++20 OBJCACHE=" \
+	  -CFLAGS "$(CFLAGS)" -o div_test $(RTL)/engine/strachey_div.v $(abspath div_test.cpp)
+	cp $(BUILD)/obj_div/div_test $@
 
 clean:
 	rm -rf $(BUILD)

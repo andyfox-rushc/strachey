@@ -9,6 +9,7 @@
 #   gowin    the Gowin gate-level netlist (Yosys synth_gowin), if built (make -C platform/gowin netsim)
 #   ac701    the board, if STRACHEY_DEVICE names its serial port (e.g. /dev/ttyUSB0)
 # Failures (an assert, a narrow obligation) must be reported identically too.
+# The simulated board (uart_sim) is far slower than a real one: its reads may wait long.
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 B=$ROOT/cpp/build/strachey
@@ -67,7 +68,7 @@ check() {   # $1 image, $2 run args
     want host4 "$("$B" run "$im" $args --threads 4 | sum)"
     want lean "$("$ORACLE" "$im" $args | sum)"
     for c in 1 2 4; do want "rtl$c" "$("$SIM/engine_sim_$c" "$im" $args | sum)"; done
-    if [ -n "${PTY:-}" ]; then want uart "$("$B" run "$im" --device "$PTY" $args | sum)"; fi
+    if [ -n "${PTY:-}" ]; then want uart "$(STRACHEY_TIMEOUT_MS=60000 "$B" run "$im" --device "$PTY" $args | sum)"; fi
     if [ -n "${STRACHEY_DEVICE:-}" ]; then want ac701 "$("$B" run "$im" --device "$STRACHEY_DEVICE" $args | sum)"; fi
     if [ -x "$NET" ] && [ "${3:-}" = net ]; then want gowin "$("$NET" "$im" $args | sum)"; fi
     if ((fail)); then bad "$line"; else ok "$line"; fi
