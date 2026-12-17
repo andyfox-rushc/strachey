@@ -187,7 +187,9 @@ void Device::load(const Image& im) {
         fits(cbase + tp.locals.size(), E.code_bits, "code nodes");
         fits(rbase + root.size() - 1, E.root_bits, "root atoms");
         for (u32 j = 0; j < tp.locals.size(); ++j) {
-            if (j == tp.root) continue;
+            // the root tuple goes to ROOT; its code slot gets a zero head, which an in-order
+            // core passes over (it is not a PRI node)
+            if (j == tp.root) { t_.write(reg::kCode + static_cast<u32>(4 * (cbase + j)), 0); continue; }
             const auto& a = tp.locals[j].atoms;
             for (u32 w = 0; w < 4; ++w) t_.write(reg::kCode + static_cast<u32>(4 * (cbase + j) + w), w < a.size() ? a[w] : 0);
         }

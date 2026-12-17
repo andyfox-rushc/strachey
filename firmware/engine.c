@@ -61,7 +61,7 @@ const char *engine_load(const EngineInfo *E, const Image *im, u32 *core_of, u32 
         FIT(cbase + tp->nlocals, E->code_bits, "code nodes");
         FIT(rbase + root->natoms - 1, E->root_bits, "root atoms");
         for (u32 j = 0; j < tp->nlocals; ++j) {
-            if (j == tp->root) continue;
+            if (j == tp->root) { ew(A_CODE + (u32)(4 * (cbase + j)), 0); continue; }   // zero head: passed over
             const Node *nd = &tp->locals[j];
             for (u32 w = 0; w < 4; ++w) ew(A_CODE + (u32)(4 * (cbase + j) + w), w < nd->natoms ? nd->atoms[w] : 0);
         }

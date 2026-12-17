@@ -8,6 +8,9 @@ ENGINE := $(RTL)/engine/strachey_engine.v $(RTL)/engine/strachey_core.v $(RTL)/e
 SYSTEM := $(RTL)/strachey_engine_system.v $(RTL)/link/strachey_uart.v $(RTL)/link/strachey_uart_bridge.v \
           $(RTL)/link/strachey_bus_arb.v $(RTL)/soc/strachey_monitor.v $(RTL)/third_party/picorv32/picorv32.v $(ENGINE)
 FIRMWARE := $(ROOT)/firmware/build/firmware.hex
+# Every translation unit, Verilator's runtime included, is compiled to one C++ standard
+# (-MAKEFLAGS CFG_CXXFLAGS_STD_NEWEST=...): verilated.mk adds its own -std otherwise, and a model
+# compiled under two standards can disagree with itself about its layout (a segfault in eval).
 # the system simulation is the AC701's configuration (platform/ac701/strachey_ac701_top.v), so the
 # prompt's transcripts, cycle counts included, are the board's
 AC701  := -GNCORES=4 -GCA=11 -GRA=11 -GJA=11 -GSA=11 -GOA=10 -GHA=10 -GAA=8 -GTA=8 -GXA=8 -GCLK_HZ=80000000 -GRAM_WORDS=65536
@@ -24,7 +27,9 @@ $(LIB):
 	$(MAKE) -C $(ROOT)/cpp
 
 $(BUILD)/engine_sim_%: engine_sim.cpp $(ENGINE) $(LIB) $(RTL)/engine/strachey_engine_defs.vh
+	rm -f $(BUILD)/obj_$*/engine_sim    # Verilator's make does not see $(LIB): force the link
 	verilator $(VFLAGS) -GNCORES=$* --top-module strachey_engine --Mdir $(BUILD)/obj_$* \
+	  -MAKEFLAGS "CFG_CXXFLAGS_STD_NEWEST=-std=c++20 OBJCACHE=" \
 	  -CFLAGS "$(CFLAGS)" -LDFLAGS "$(LIB) -pthread" -o engine_sim $(ENGINE) $(abspath engine_sim.cpp)
 	cp $(BUILD)/obj_$*/engine_sim $@
 
@@ -33,6 +38,7 @@ $(FIRMWARE): FORCE
 
 $(BUILD)/uart_sim: uart_sim.cpp $(SYSTEM) $(RTL)/engine/strachey_engine_defs.vh $(FIRMWARE)
 	verilator $(VFLAGS) $(AC701) -GCLKS_PER_BIT=16 -GMONITOR=1 -GFIRMWARE='"$(FIRMWARE)"' \
+	  -MAKEFLAGS "CFG_CXXFLAGS_STD_NEWEST=-std=c++17 OBJCACHE=" \
 	  --top-module strachey_engine_system --Mdir $(BUILD)/obj_uart \
 	  -CFLAGS "-O2 -std=c++17" -o uart_sim $(SYSTEM) $(abspath uart_sim.cpp)
 	cp $(BUILD)/obj_uart/uart_sim $@

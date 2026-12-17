@@ -1,21 +1,33 @@
-// strachey_core -- one graph-reduction core of the Strachey engine.
+// strachey_core -- one reduction core of the Strachey engine (M4: in-order, pipelined).
 //
-// Each tick the core runs its job list: for every instance placed on it, it instantiates
-// the process's step template with the instance's arguments (registers, then inputs) and
-// reduces the template's root tuple to normal form, writing next-state values to N and
-// outputs to O. Asserts and narrow obligations are checked on the way.
+// Each tick the core runs its job list: for every instance placed on it, it applies the
+// process's step template to the instance's arguments (registers, then inputs), writing
+// next-state values to N and outputs to O, and checks asserts and narrow obligations.
 //
-// Reduction is demand-driven, with an explicit stack and update in place, exactly as in
-// cpp/src/reduce.cpp. A template's spine (its application nodes) is immutable and shared:
-// it is read straight from CODE, never copied. The heap holds only the *head* of each local
-// node: once a node is reduced its head becomes {epoch, value}. A node counts as reduced only
-// if its epoch is the current job's, so instantiating a template costs nothing: the epoch
-// just advances. (Every job of a template demands the same nodes - all operands are strict -
-// so a stale entry could only match after 2^EW - 1 jobs without being rewritten; the loader
-// keeps the jobs per core per tick below that.)
+// Evaluation is IN ORDER, not demand-driven. A template's locals are topologically ordered
+// (a LOC operand always names an earlier local, F2) and every operator is strict, so every
+// local a tick needs is evaluated and none needs to be revisited. The meaning of a template is
+// defined this way in the Lean semantics (formal/Strachey/Sti.lean, `evalTemplate`: every
+// local in order, then the root tuple). The core therefore streams the template's nodes
+// through a five-stage pipeline and finishes about one node per cycle:
 //
-// The heap is kept in four copies (one write port, four read ports) so that a node's three
-// operands and a root atom are fetched in one cycle; the argument vector likewise.
+//   0 F   issue the code read for node i
+//   1     code memory read (on the advancing edge)
+//   2 D   decode: issue the operand reads (heap, arguments) and the result type's range
+//   3     operand memories read
+//   4 E   operands (with forwarding from the node just finished), operate, write the heap
+//
+// Most operators finish in E in one cycle. mul, mmul, div, mod and an out-of-range wrap go
+// to the sequential unit (strachey_alu) and stall the pipeline until it is done. All memory
+// output registers advance only with the pipeline, so a stall freezes every stage.
+//
+// Forwarding: a node's operand reads happen on the edge that moves it into E. A result
+// written on that same edge (by the node then in E) is not seen, so it is forwarded; results
+// written earlier are in the heap. That is the only hazard.
+//
+// A narrow failure is found in E, before the asserts, which are checked on the root tuple
+// afterwards, in the order of the Lean semantics. Only the first failure of a tick is kept,
+// and jobs run in increasing instance order.
 `include "strachey_engine_defs.vh"
 module strachey_core #(
     parameter CA = 12,     // code nodes:            2^CA
@@ -25,8 +37,7 @@ module strachey_core #(
     parameter SA = 12,     // state words:           2^SA (system inputs + registers)
     parameter OA = 10,     // output slots:          2^OA
     parameter HA = 10,     // locals per template:   2^HA
-    parameter AA = 8,      // arguments per process: 2^AA
-    parameter EW = 24      // epoch width
+    parameter AA = 8       // arguments per process: 2^AA
 ) (
     input  wire          clk,
     input  wire          rst,
@@ -64,15 +75,12 @@ module strachey_core #(
     reg [63:0] st    [0:(1<<SA)-1];   // current state (inputs and registers), a copy per core
     reg [63:0] nmem  [0:(1<<SA)-1];   // next state written by this core's jobs
     reg [63:0] omem  [0:(1<<OA)-1];   // outputs written by this core's jobs
-    reg [EW+63:0] hd0 [0:(1<<HA)-1];  // heap heads {epoch, value}, four copies
-    reg [EW+63:0] hd1 [0:(1<<HA)-1];
-    reg [EW+63:0] hd2 [0:(1<<HA)-1];
-    reg [EW+63:0] hd3 [0:(1<<HA)-1];
-    reg [63:0] ar0 [0:(1<<AA)-1];     // argument vector, four copies
-    reg [63:0] ar1 [0:(1<<AA)-1];
+    reg [63:0] hp1 [0:(1<<HA)-1];     // the locals' values, a copy per operand
+    reg [63:0] hp2 [0:(1<<HA)-1];
+    reg [63:0] hp3 [0:(1<<HA)-1];
+    reg [63:0] ar1 [0:(1<<AA)-1];     // argument vector, a copy per operand
     reg [63:0] ar2 [0:(1<<AA)-1];
     reg [63:0] ar3 [0:(1<<AA)-1];
-    reg [HA-1:0] stk [0:(1<<HA)-1];   // reduction stack below the top
 
     always @(posedge clk)
         if (we) case (wsel)
@@ -91,186 +99,274 @@ module strachey_core #(
             default: ;
         endcase
 
-    // synchronous read ports
+    // synchronous read ports; rd_en freezes them while the pipeline stalls
+    wire          rd_en;
     reg  [CA-1:0] c_ra;  reg [63:0] c0_q, c1_q, c2_q, c3_q;
     reg  [RA-1:0] r_ra;  reg [63:0] r_q;
     reg  [TA-1:0] t_ra;  reg [63:0] td_q, tlo_q, thi_q;
     reg  [JA-1:0] j_ra;  reg [63:0] j_q;
     reg  [SA-1:0] s_ra;  reg [63:0] s_q;
-    reg  [HA-1:0] h_ra0, h_ra1, h_ra2, h_ra3;  reg [EW+63:0] h_q0, h_q1, h_q2, h_q3;
-    reg  [AA-1:0] a_ra0, a_ra1, a_ra2, a_ra3;  reg [63:0] a_q0, a_q1, a_q2, a_q3;
-    reg  [HA-1:0] k_ra;  reg [HA-1:0] k_q;
-    reg           h_we;  reg [HA-1:0] h_wa;  reg [EW+63:0] h_wd;
+    reg  [HA-1:0] h_ra1, h_ra2, h_ra3;  reg [63:0] h_q1, h_q2, h_q3;
+    reg  [AA-1:0] a_ra1, a_ra2, a_ra3;  reg [63:0] a_q1, a_q2, a_q3;
+    wire          h_we;  wire [HA-1:0] h_wa;  wire [63:0] h_wd;    // from E, this cycle
     reg           a_we;  reg [AA-1:0] a_wa;  reg [63:0] a_wd;
-    reg           k_we;  reg [HA-1:0] k_wa;  reg [HA-1:0] k_wd;
     reg           n_we;  reg [SA-1:0] n_wa;
     reg           o_we;  reg [OA-1:0] o_wa;
     reg  [63:0]   res_wd;
 
     always @(posedge clk) begin
-        c0_q <= code0[c_ra]; c1_q <= code1[c_ra]; c2_q <= code2[c_ra]; c3_q <= code3[c_ra];
+        if (rd_en) begin
+            c0_q <= code0[c_ra]; c1_q <= code1[c_ra]; c2_q <= code2[c_ra]; c3_q <= code3[c_ra];
+            td_q <= tdesc[t_ra]; tlo_q <= tlo[t_ra]; thi_q <= thi[t_ra];
+            h_q1 <= hp1[h_ra1]; h_q2 <= hp2[h_ra2]; h_q3 <= hp3[h_ra3];
+            a_q1 <= ar1[a_ra1]; a_q2 <= ar2[a_ra2]; a_q3 <= ar3[a_ra3];
+        end
         r_q <= root[r_ra];
-        td_q <= tdesc[t_ra]; tlo_q <= tlo[t_ra]; thi_q <= thi[t_ra];
         j_q <= job[j_ra];
         s_q <= st[s_ra];
-        h_q0 <= hd0[h_ra0]; h_q1 <= hd1[h_ra1]; h_q2 <= hd2[h_ra2]; h_q3 <= hd3[h_ra3];
-        a_q0 <= ar0[a_ra0]; a_q1 <= ar1[a_ra1]; a_q2 <= ar2[a_ra2]; a_q3 <= ar3[a_ra3];
-        k_q <= stk[k_ra];
         n_rdata <= nmem[n_raddr];
         o_rdata <= omem[o_raddr];
-        if (h_we) begin hd0[h_wa] <= h_wd; hd1[h_wa] <= h_wd; hd2[h_wa] <= h_wd; hd3[h_wa] <= h_wd; end
-        if (a_we) begin ar0[a_wa] <= a_wd; ar1[a_wa] <= a_wd; ar2[a_wa] <= a_wd; ar3[a_wa] <= a_wd; end
-        if (k_we) stk[k_wa] <= k_wd;
+        if (h_we) begin hp1[h_wa] <= h_wd; hp2[h_wa] <= h_wd; hp3[h_wa] <= h_wd; end
+        if (a_we) begin ar1[a_wa] <= a_wd; ar2[a_wa] <= a_wd; ar3[a_wa] <= a_wd; end
         if (n_we) nmem[n_wa] <= res_wd;
         if (o_we) omem[o_wa] <= res_wd;
     end
-
-    // ------------------------------------------------------------ ALU
-    reg         alu_go;
-    reg  [4:0]  alu_op;
-    reg  [63:0] ax, ay, az;
-    wire        alu_done, alu_nfail;
-    wire [63:0] alu_v;
-    strachey_alu alu (.clk(clk), .rst(rst), .start(alu_go), .op(alu_op), .x(ax), .y(ay), .z(az),
-                      .lo(tlo_q), .hi(thi_q), .done(alu_done), .v(alu_v), .nfail(alu_nfail));
 
     // ------------------------------------------------------------ helpers
     function [63:0] sext60(input [63:0] a);
         sext60 = {{4{a[59]}}, a[59:0]};
     endfunction
-    function [63:0] mkint(input [63:0] v);
-        mkint = {`TAG_INT, v[59:0]};
-    endfunction
 
     // ------------------------------------------------------------ job state
-    localparam [4:0] C_IDLE = 0, C_NJ = 1, C_J0 = 2, C_J1 = 3, C_J2 = 4, C_J3 = 5, C_J4 = 6,
-                     C_A0 = 7, C_A1 = 8, C_A2 = 9, C_ROOT = 10, C_ROOT1 = 11, C_ROOT2 = 12,
-                     C_STORE = 13, C_R0 = 14, C_R1 = 15, C_R2 = 16, C_R3 = 17, C_POP = 18,
-                     C_FIN = 19, C_WAIT = 20;
-    reg [4:0]     cs, ret;
-    reg [JA-1:0]  jp, jnext;
-    reg [JA-1:0]  njobs, jdone;
-    reg [TA-1:0]  tid;
+    localparam [3:0] C_IDLE = 0, C_NJ0 = 1, C_NJ1 = 2, C_NJ = 3, C_J0 = 4, C_J1 = 5, C_J2 = 6,
+                     C_J3 = 7, C_J4 = 8, C_ARG = 9, C_EV = 10, C_ROOT = 11, C_FIN = 12;
+    reg [3:0]     cs;
+    reg [JA-1:0]  jp, njobs, jdone;
     reg [15:0]    nreg, nin, nout, nasrt, inst;
     reg [SA-1:0]  sbase;
     reg [OA-1:0]  obase;
     reg [CA-1:0]  cbase;
     reg [RA-1:0]  rbase;
-    reg [11:0]    nroot, k;
-    reg [AA-1:0]  ai, arity;
-    reg [EW-1:0]  epoch;
-    reg [HA-1:0]  top;
-    reg [HA:0]    sp;              // number of stack entries (top is entry sp-1)
-    reg [63:0]    val;
-    reg [63:0]    h0, o1, o2, o3;  // node being reduced: head and operand atoms
-    reg           failed_job;      // a failure was already recorded for this job
-
-    wire [3:0] t1 = o1[63:60], t2 = o2[63:60], t3 = o3[63:60];
-    wire [4:0] opc = h0[4:0];
-    wire [1:0] nargs = (opc <= `P_NARROW) ? 2'd2 : (opc <= `P_SAT) ? 2'd1 : 2'd3;
-    // operand i evaluated, and its value
-    wire       e1 = (t1 != `TAG_LOC) || (h_q1[EW+63:64] == epoch);
-    wire       e2 = (t2 != `TAG_LOC) || (h_q2[EW+63:64] == epoch);
-    wire       e3 = (t3 != `TAG_LOC) || (h_q3[EW+63:64] == epoch);
-    wire [63:0] v1 = (t1 == `TAG_INT) ? sext60(o1) : (t1 == `TAG_ARG) ? a_q1 : h_q1[63:0];
-    wire [63:0] v2 = (t2 == `TAG_INT) ? sext60(o2) : (t2 == `TAG_ARG) ? a_q2 : h_q2[63:0];
-    wire [63:0] v3 = (t3 == `TAG_INT) ? sext60(o3) : (t3 == `TAG_ARG) ? a_q3 : h_q3[63:0];
+    reg [11:0]    nroot;
+    reg [HA:0]    nloc;
+    reg [AA:0]    arity;
 
     task record_fail(input kind, input [15:0] idx, input [63:0] value);
-        if (!failed && !failed_job) begin
+        if (!failed) begin
             failed <= 1'b1; fail_inst <= inst; fail_kind <= kind; fail_idx <= idx; fail_value <= value;
         end
     endtask
 
+    // ---- argument gathering: ar[i] = st[job[jp+3+i]], one a cycle after a 4-cycle latency
+    reg [AA:0]    ag_iss, ag_got;
+    reg [1:0]     ag_jv;              // job-word reads in flight
+    reg [1:0]     ag_sv;              // state reads in flight
+
+    // ---- the evaluation pipeline
+    reg [HA:0]    fi;                 // next node to fetch
+    reg           p1_v, p2_v, p3_v, p4_v;
+    reg [HA-1:0]  p1_i, p2_i, p3_i, p4_i;
+    reg [63:0]    p3_h, p3_o1, p3_o2, p3_o3;
+    reg [63:0]    p4_h, p4_o1, p4_o2, p4_o3;
+    reg [HA:0]    ndone;              // nodes through E
+    reg           e_wait;             // the node in E is in the sequential unit
+    reg           fw_v;  reg [HA-1:0] fw_i;  reg [63:0] fw_d;   // E's result of the last cycle
+
+    // ---- the root tuple: one atom a cycle after a 5-cycle latency
+    reg [11:0]    rk_iss;
+    reg           rq1_v, rq2_v, rq3_v, rq4_v;
+    reg [11:0]    rq1_k, rq2_k, rq3_k, rq4_k;
+    reg [63:0]    rq3_a, rq4_a;
+    // index widths adapted to the memories
+    wire [CA-1:0] fi_c   = fi;
+    wire [JA-1:0] ag_j   = ag_iss;
+    wire [AA-1:0] ag_a   = ag_got;
+
+    // ------------------------------------------------------------ E stage
+    wire [3:0]  t1 = p4_o1[63:60], t2 = p4_o2[63:60], t3 = p4_o3[63:60];
+    wire        e_pri = p4_v && (p4_h[63:60] == `TAG_PRI);
+    wire [4:0]  opc = p4_h[4:0];
+    function [63:0] opnd(input [3:0] t, input [63:0] o, input [63:0] aq, input [63:0] hq);
+        if (t == `TAG_INT) opnd = sext60(o);
+        else if (t == `TAG_ARG) opnd = aq;
+        else if (fw_v && o[HA-1:0] == fw_i) opnd = fw_d;
+        else opnd = hq;
+    endfunction
+    wire [63:0] x = opnd(t1, p4_o1, a_q1, h_q1);
+    wire [63:0] y = opnd(t2, p4_o2, a_q2, h_q2);
+    wire [63:0] z = opnd(t3, p4_o3, a_q3, h_q3);
+    wire [63:0] lo = tlo_q, hi = thi_q;
+    wire signed [63:0] sx = x, sy = y, slo = lo, shi = hi;
+    wire [63:0] m     = hi + 64'd1;
+    wire [63:0] span  = hi - lo + 64'd1;
+    wire [63:0] d_wr  = x - lo;
+    wire signed [63:0] sd_wr = d_wr;
+    wire [63:0] s_add = x + y;
+    wire [63:0] s_sub = x - y;
+    wire        out_of = (sx < slo) || (sx > shi);
+    // the operators that finish in one cycle (bit-exact with strachey_alu and core.hpp)
+    reg  [63:0] v1;
+    reg         slow;
+    always @* begin
+        slow = 1'b0;
+        case (opc)
+        `P_ADD:    v1 = s_add;
+        `P_SUB:    v1 = s_sub;
+        `P_MIN:    v1 = (sx < sy) ? x : y;
+        `P_MAX:    v1 = (sx > sy) ? x : y;
+        `P_EQ:     v1 = {63'd0, x == y};
+        `P_NE:     v1 = {63'd0, x != y};
+        `P_LT:     v1 = {63'd0, sx < sy};
+        `P_LE:     v1 = {63'd0, sx <= sy};
+        `P_AND:    v1 = x & y;
+        `P_OR:     v1 = x | y;
+        `P_XOR:    v1 = x ^ y;
+        `P_MADD:   v1 = (s_add >= m) ? s_add - m : s_add;
+        `P_MSUB:   v1 = s_sub[63] ? s_sub + m : s_sub;
+        `P_NEG:    v1 = -x;
+        `P_ABS:    v1 = x[63] ? -x : x;
+        `P_NOT:    v1 = 64'd1 - x;
+        `P_VAL:    v1 = x;
+        `P_MNEG:   v1 = (x == 64'd0) ? 64'd0 : m - x;
+        `P_SAT, `P_NARROW: v1 = (sx < slo) ? lo : (sx > shi) ? hi : x;
+        `P_MUX:    v1 = (x != 64'd0) ? y : z;
+        `P_WRAP:   begin v1 = x; slow = sd_wr[63] || d_wr >= span; end
+        `P_MUL, `P_MMUL, `P_DIV, `P_MOD: begin v1 = 64'd0; slow = 1'b1; end
+        default:   v1 = 64'd0;
+        endcase
+    end
+    wire        n_fail1 = (opc == `P_NARROW) && out_of && (y != 64'd0);
+
+    // the sequential unit
+    reg         alu_go;
+    reg  [4:0]  alu_op;
+    reg  [63:0] ax, ay, az, alo, ahi;
+    wire        alu_done, alu_nfail;
+    wire [63:0] alu_v;
+    strachey_alu alu (.clk(clk), .rst(rst), .start(alu_go), .op(alu_op), .x(ax), .y(ay), .z(az),
+                      .lo(alo), .hi(ahi), .done(alu_done), .v(alu_v), .nfail(alu_nfail));
+
+    // E finishes its node this cycle: a fast operator, a non-PRI node, or the unit's result
+    wire        e_fin = p4_v && (!e_pri || (e_wait ? alu_done : !slow));
+    wire [63:0] e_val = e_wait ? alu_v : v1;
+    wire        ev    = (cs == C_EV);
+    wire        adv   = !p4_v || e_fin;            // the pipeline moves
+    assign rd_en = !ev || adv;
+    assign h_we  = ev && e_fin && e_pri;
+    assign h_wa  = p4_i;
+    assign h_wd  = e_val;
+
     always @(posedge clk) begin
-        h_we <= 1'b0; a_we <= 1'b0; k_we <= 1'b0; n_we <= 1'b0; o_we <= 1'b0; alu_go <= 1'b0;
+        a_we <= 1'b0; n_we <= 1'b0; o_we <= 1'b0; alu_go <= 1'b0;
         if (rst) begin
-            cs <= C_IDLE; done <= 1'b1; failed <= 1'b0; epoch <= {EW{1'b0}}; reductions <= 64'd0;
+            cs <= C_IDLE; done <= 1'b1; failed <= 1'b0; reductions <= 64'd0;
+            p1_v <= 1'b0; p2_v <= 1'b0; p3_v <= 1'b0; p4_v <= 1'b0; e_wait <= 1'b0; fw_v <= 1'b0;
         end else case (cs)
         C_IDLE: if (go) begin
             done <= 1'b0; failed <= 1'b0;
-            j_ra <= {JA{1'b0}}; ret <= C_NJ; cs <= C_WAIT;
+            j_ra <= {JA{1'b0}}; cs <= C_NJ0;
         end
-        C_WAIT: cs <= ret;                       // one cycle for a synchronous read
+        C_NJ0: cs <= C_NJ1;                      // job[0] is being read
+        C_NJ1: cs <= C_NJ;
         C_NJ: begin
             njobs <= j_q[JA-1:0]; jdone <= {JA{1'b0}}; jp <= {{(JA-1){1'b0}}, 1'b1};
             cs <= (j_q[JA-1:0] == {JA{1'b0}}) ? C_FIN : C_J0;
         end
         // ---- job header: [tid | nreg | nin | nout] [sbase | obase | nasrt] [inst] args...
-        C_J0: begin j_ra <= jp; ret <= C_J1; cs <= C_WAIT; end
-        C_J1: begin
-            tid <= j_q[TA-1:0]; nreg <= j_q[31:16]; nin <= j_q[47:32]; nout <= j_q[63:48];
+        C_J0: begin j_ra <= jp; cs <= C_J1; end
+        C_J1: begin j_ra <= jp + 1'b1; cs <= C_J2; end
+        C_J2: begin                              // word 0
+            nreg <= j_q[31:16]; nin <= j_q[47:32]; nout <= j_q[63:48];
             t_ra <= j_q[TA-1:0];
-            j_ra <= jp + 1'b1; ret <= C_J2; cs <= C_WAIT;
+            j_ra <= jp + 2'd2; cs <= C_J3;
         end
-        C_J2: begin
+        C_J3: begin                              // word 1
             sbase <= j_q[SA-1:0]; obase <= j_q[24+OA-1:24]; nasrt <= j_q[63:48];
-            cbase <= td_q[CA-1:0]; rbase <= td_q[32+RA-1:32]; nroot <= td_q[63:52];
-            j_ra <= jp + 2'd2; ret <= C_J3; cs <= C_WAIT;
+            arity <= nreg[AA:0] + nin[AA:0];
+            cs <= C_J4;
         end
-        C_J3: begin
+        C_J4: begin                              // word 2 and the template descriptor
             inst <= j_q[15:0];
-            arity <= nreg[AA-1:0] + nin[AA-1:0];
-            ai <= {AA{1'b0}};
-            jnext <= jp + 2'd3 + nreg[JA-1:0] + nin[JA-1:0];
-            epoch <= epoch + 1'b1;                     // instantiate: every node becomes unreduced
-            failed_job <= 1'b0;
-            cs <= C_A0;
+            cbase <= td_q[CA-1:0]; nloc <= td_q[20+HA:20]; rbase <= td_q[32+RA-1:32]; nroot <= td_q[63:52];
+            ag_iss <= {(AA+1){1'b0}}; ag_got <= {(AA+1){1'b0}}; ag_jv <= 2'b00; ag_sv <= 2'b00;
+            cs <= C_ARG;
         end
-        // ---- gather arguments: ar[i] = st[job[jp+3+i]]
-        C_A0: if (ai == arity) begin k <= 12'd0; cs <= C_ROOT; end
-              else begin j_ra <= jp + 2'd3 + ai; ret <= C_A1; cs <= C_WAIT; end
-        C_A1: begin s_ra <= j_q[SA-1:0]; ret <= C_A2; cs <= C_WAIT; end
-        C_A2: begin a_we <= 1'b1; a_wa <= ai; a_wd <= s_q; ai <= ai + 1'b1; cs <= C_A0; end
-        // ---- root tuple
-        C_ROOT: if (k == nroot) begin
-                    jdone <= jdone + 1'b1; jp <= jnext;
-                    cs <= (jdone + 1'b1 == njobs) ? C_FIN : C_J0;
-                end else begin r_ra <= rbase + k[RA-1:0]; ret <= C_ROOT1; cs <= C_WAIT; end
-        C_ROOT1: begin   // fetch the root atom's value
-            a_ra0 <= r_q[AA-1:0]; h_ra0 <= r_q[HA-1:0]; ret <= C_ROOT2; cs <= C_WAIT;
+        // ---- gather the arguments
+        C_ARG: begin
+            if (ag_iss != arity) begin j_ra <= jp + 2'd3 + ag_j; ag_iss <= ag_iss + 1'b1; end
+            ag_jv <= {ag_jv[0], ag_iss != arity};
+            if (ag_jv[1]) s_ra <= j_q[SA-1:0];
+            ag_sv <= {ag_sv[0], ag_jv[1]};
+            if (ag_sv[1]) begin a_we <= 1'b1; a_wa <= ag_a; a_wd <= s_q; ag_got <= ag_got + 1'b1; end
+            if (ag_got == arity) begin
+                fi <= {(HA+1){1'b0}}; ndone <= {(HA+1){1'b0}};
+                p1_v <= 1'b0; p2_v <= 1'b0; p3_v <= 1'b0; p4_v <= 1'b0; e_wait <= 1'b0; fw_v <= 1'b0;
+                cs <= C_EV;
+            end
         end
-        C_ROOT2:
-            if (r_q[63:60] == `TAG_INT) begin val <= sext60(r_q); cs <= C_STORE; end
-            else if (r_q[63:60] == `TAG_ARG) begin val <= a_q0; cs <= C_STORE; end
-            else if (h_q0[EW+63:64] == epoch) begin val <= h_q0[63:0]; cs <= C_STORE; end
-            else begin top <= r_q[HA-1:0]; sp <= 1; cs <= C_R0; end   // reduce it
-        C_STORE: begin
-            res_wd <= val;
-            if (k < nreg) begin n_we <= 1'b1; n_wa <= sbase + k[SA-1:0]; end
-            else if (k < nreg + nout) begin o_we <= 1'b1; o_wa <= obase + (k[OA-1:0] - nreg[OA-1:0]); end
-            else if (k < nreg + nout + nasrt) begin
-                if (val == 64'd0) begin
-                    record_fail(1'b0, k - nreg - nout, 64'd0);
-                    failed_job <= 1'b1;
+        // ---- evaluate the locals in order
+        C_EV: begin
+            // E: the unit is started for a slow node; a finished node is recorded
+            fw_v <= 1'b0;
+            if (p4_v && e_pri && !e_wait && slow) begin
+                alu_go <= 1'b1; alu_op <= opc; ax <= x; ay <= y; az <= z; alo <= lo; ahi <= hi;
+                e_wait <= 1'b1;
+            end
+            if (e_fin) begin
+                e_wait <= 1'b0;
+                ndone <= ndone + 1'b1;
+                if (e_pri) begin
+                    fw_v <= 1'b1; fw_i <= p4_i; fw_d <= e_val;
+                    reductions <= reductions + 1'b1;
+                    if (e_wait ? alu_nfail : n_fail1) record_fail(1'b1, {{(16-HA){1'b0}}, p4_i}, e_wait ? ax : x);
                 end
             end
-            k <= k + 1'b1; cs <= C_ROOT;
-        end
-        // ---- reduce the node on top of the stack
-        C_R0: begin c_ra <= cbase + top; ret <= C_R1; cs <= C_WAIT; end
-        C_R1: begin
-            h0 <= c0_q; o1 <= c1_q; o2 <= c2_q; o3 <= c3_q;
-            h_ra1 <= c1_q[HA-1:0]; h_ra2 <= c2_q[HA-1:0]; h_ra3 <= c3_q[HA-1:0];
-            a_ra1 <= c1_q[AA-1:0]; a_ra2 <= c2_q[AA-1:0]; a_ra3 <= c3_q[AA-1:0];
-            t_ra <= c0_q[8+TA-1:8];
-            ret <= C_R2; cs <= C_WAIT;
-        end
-        C_R2:
-            if (!e1) begin k_we <= 1'b1; k_wa <= sp - 1'b1; k_wd <= top; top <= o1[HA-1:0]; sp <= sp + 1'b1; cs <= C_R0; end
-            else if (nargs >= 2 && !e2) begin k_we <= 1'b1; k_wa <= sp - 1'b1; k_wd <= top; top <= o2[HA-1:0]; sp <= sp + 1'b1; cs <= C_R0; end
-            else if (nargs == 3 && !e3) begin k_we <= 1'b1; k_wa <= sp - 1'b1; k_wd <= top; top <= o3[HA-1:0]; sp <= sp + 1'b1; cs <= C_R0; end
-            else begin
-                alu_op <= opc; ax <= v1; ay <= v2; az <= v3; alu_go <= 1'b1; cs <= C_R3;
+            if (adv) begin
+                // F
+                p1_v <= (fi != nloc);
+                p1_i <= fi[HA-1:0];
+                if (fi != nloc) begin c_ra <= cbase + fi_c; fi <= fi + 1'b1; end
+                // 1 -> 2
+                p2_v <= p1_v; p2_i <= p1_i;
+                // D
+                p3_v <= p2_v; p3_i <= p2_i;
+                p3_h <= c0_q; p3_o1 <= c1_q; p3_o2 <= c2_q; p3_o3 <= c3_q;
+                h_ra1 <= c1_q[HA-1:0]; h_ra2 <= c2_q[HA-1:0]; h_ra3 <= c3_q[HA-1:0];
+                a_ra1 <= c1_q[AA-1:0]; a_ra2 <= c2_q[AA-1:0]; a_ra3 <= c3_q[AA-1:0];
+                t_ra  <= c0_q[8+TA-1:8];
+                // 3 -> E
+                p4_v <= p3_v; p4_i <= p3_i;
+                p4_h <= p3_h; p4_o1 <= p3_o1; p4_o2 <= p3_o2; p4_o3 <= p3_o3;
             end
-        C_R3: if (alu_done) begin
-            h_we <= 1'b1; h_wa <= top; h_wd <= {epoch, alu_v};     // update in place
-            reductions <= reductions + 1'b1;
-            if (alu_nfail) begin record_fail(1'b1, {{(16-HA){1'b0}}, top}, ax); failed_job <= 1'b1; end
-            if (sp == 1) begin sp <= 0; cs <= C_ROOT; end           // back to the same root atom
-            else begin sp <= sp - 1'b1; k_ra <= sp - 2'd2; ret <= C_POP; cs <= C_WAIT; end
+            if (ndone + (e_fin ? 1'b1 : 1'b0) == nloc) begin
+                rk_iss <= 12'd0; rq1_v <= 1'b0; rq2_v <= 1'b0; rq3_v <= 1'b0; rq4_v <= 1'b0;
+                p1_v <= 1'b0; p2_v <= 1'b0; p3_v <= 1'b0; p4_v <= 1'b0;
+                cs <= C_ROOT;
+            end
         end
-        C_POP: begin top <= k_q; cs <= C_R0; end
+        // ---- the root tuple: next state, outputs, asserts (obligations were checked in E)
+        C_ROOT: begin
+            if (rk_iss != nroot) begin r_ra <= rbase + rk_iss[RA-1:0]; rk_iss <= rk_iss + 1'b1; end
+            rq1_v <= (rk_iss != nroot); rq1_k <= rk_iss;
+            rq2_v <= rq1_v; rq2_k <= rq1_k;
+            if (rq2_v) begin a_ra1 <= r_q[AA-1:0]; h_ra1 <= r_q[HA-1:0]; end   // r_q: atom rq2_k
+            rq3_v <= rq2_v; rq3_k <= rq2_k; rq3_a <= r_q;                     // operand read
+            rq4_v <= rq3_v; rq4_k <= rq3_k; rq4_a <= rq3_a;
+            if (rq4_v) begin : store                                           // operand valid
+                reg [63:0] val;
+                val = (rq4_a[63:60] == `TAG_INT) ? sext60(rq4_a) : (rq4_a[63:60] == `TAG_ARG) ? a_q1 : h_q1;
+                res_wd <= val;
+                if (rq4_k < nreg) begin n_we <= 1'b1; n_wa <= sbase + rq4_k[SA-1:0]; end
+                else if (rq4_k < nreg + nout) begin o_we <= 1'b1; o_wa <= obase + (rq4_k[OA-1:0] - nreg[OA-1:0]); end
+                else if (rq4_k < nreg + nout + nasrt) begin
+                    if (val == 64'd0) record_fail(1'b0, rq4_k - nreg - nout, 64'd0);
+                end
+            end
+            if (rk_iss == nroot && !rq1_v && !rq2_v && !rq3_v && !rq4_v) begin
+                jdone <= jdone + 1'b1; jp <= jp + 2'd3 + nreg[JA-1:0] + nin[JA-1:0];
+                cs <= (jdone + 1'b1 == njobs) ? C_FIN : C_J0;
+            end
+        end
         C_FIN: begin done <= 1'b1; cs <= C_IDLE; end
         default: cs <= C_IDLE;
         endcase
