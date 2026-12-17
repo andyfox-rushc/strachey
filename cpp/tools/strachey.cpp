@@ -10,6 +10,8 @@
 //   strachey script   cmds --device PATH      run prompt commands on the FPGA, print the transcript
 //   strachey decompose x.sg --inst u --by 7,11,13 -o y.sg
 //                                             parallel decomposition by congruences (spec §5)
+//   strachey prove    x.sti [--bmc K] [--induction K] [--emit FILE] [--z3 PATH]
+//                                             asserts and narrow obligations, by Z3 (M2)
 //   strachey sg       x.sg                    parse and re-print SG
 //
 // Run options: --ticks N --lanes N --seed N --threads N --check --trace N
@@ -26,6 +28,7 @@
 #include "strachey/image.hpp"
 #include "strachey/reduce.hpp"
 #include "strachey/sg.hpp"
+#include "strachey/smt.hpp"
 
 using namespace strachey;
 
@@ -38,6 +41,7 @@ int usage() {
                  "       strachey decompose x.sg --inst U --by D1,D2,... [-o y.sg]\n"
                  "       strachey run x.sti [--ticks N] [--lanes N] [--seed N] [--threads N|auto] [--check] [--trace N]\n"
                  "       strachey run x.sti --device PATH [--baud B] [--ticks N] [--lanes N] [--seed N]\n"
+                 "       strachey prove x.sti [--bmc K] [--induction K] [--timeout S] [--emit FILE] [--z3 PATH]\n"
                  "       strachey repl\n"
                  "       strachey term PATH [--baud B]\n"
                  "       strachey put x.sti --device PATH [--name N] [--baud B]\n"
@@ -164,6 +168,36 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "%s", r.certificate.c_str());
                 std::fprintf(stderr, "wrote %s\n", out.c_str());
             }
+        } else if (cmd == "prove") {
+            unsigned bmc_k = 0, ind_k = 0;
+            std::string z3 = "z3", emit;
+            for (int i = 3; i < argc; ++i) {
+                std::string a = argv[i];
+                auto next = [&]() -> std::string {
+                    if (i + 1 >= argc) throw Error(a + " needs a value");
+                    return argv[++i];
+                };
+                if (a == "--bmc") bmc_k = std::stoul(next());
+                else if (a == "--induction") ind_k = std::stoul(next());
+                else if (a == "--z3") z3 = next();
+                else if (a == "--emit") emit = next();
+                else if (a == "--timeout") smt::set_timeout(std::stoul(next()));
+                else throw Error("unknown option " + a);
+            }
+            if (!bmc_k && !ind_k) ind_k = 8;
+            Image im = load(file);
+            if (!emit.empty()) {
+                std::ofstream f(emit);
+                f << smt::unroll(im, bmc_k ? bmc_k - 1 : ind_k, true)
+                  << "(assert (or false";
+                for (unsigned t = 0; t < (bmc_k ? bmc_k : ind_k + 1); ++t) f << " bad_" << t;
+                f << "))\n(check-sat)\n";
+                std::fprintf(stderr, "wrote %s (SMT-LIB: is some tick bad?)\n", emit.c_str());
+            }
+            smt::Result r = ind_k ? smt::induction(im, ind_k, z3) : smt::bmc(im, bmc_k, z3);
+            if (ind_k && bmc_k && r.status == smt::Result::Unknown) r = smt::bmc(im, bmc_k, z3);
+            std::cout << im.system << ": " << smt::report(im, r);
+            return r.status == smt::Result::Failed ? 3 : 0;
         } else if (cmd == "sg") {
             std::cout << sg::write(sg::read_file(file));
         } else {

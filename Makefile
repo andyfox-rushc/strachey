@@ -10,7 +10,8 @@ SHELL := /bin/bash
 #                   and a board if STRACHEY_DEVICE=/dev/ttyUSB0 is set)
 #   make m2         the FPGA prompt: firmware (riscv64-unknown-elf-gcc), then a scripted terminal
 #                   transcript through the Verilator model of the AC701 system (tests/m2/run.sh;
-#                   on a board too if STRACHEY_DEVICE is set)
+#                   on a board too if STRACHEY_DEVICE is set); Z3 against the model checker
+#                   (tests/m2/smt.sh)
 #   make gowin      second vendor: Yosys synth_gowin and the gate-level netlist simulation (slow)
 #   make ac701      the AC701 bitstream (Vivado on Windows); then `make -C platform/ac701 program`
 
@@ -43,6 +44,7 @@ m2: cpp
 	$(MAKE) -s -C firmware
 	$(MAKE) -s -C platform/verilator build/uart_sim
 	tests/m2/run.sh
+	tests/m2/smt.sh
 
 gowin: cpp
 	$(MAKE) -s -C platform/gowin
