@@ -208,10 +208,12 @@ std::string local_line() {
 
 int term(const std::string& path, unsigned baud) {
     Line line(path, baud);
-    std::printf("strachey term: %s. Ctrl-] for local commands (put FILE [NAME], quit).\n", path.c_str());
+    std::printf("strachey term: %s. `exit` (or Ctrl-D) leaves; Ctrl-] for local commands (put FILE [NAME], quit).\n",
+                path.c_str());
     std::fflush(stdout);
     RawStdin raw;
     line.send("\r");
+    std::string typed;                       // the line being typed, to recognise exit and quit
     for (;;) {
         pollfd p[2] = {{0, POLLIN, 0}, {line.fd(), POLLIN, 0}};
         if (::poll(p, 2, -1) < 0) { if (errno == EINTR) continue; break; }
@@ -250,6 +252,34 @@ int term(const std::string& path, unsigned baud) {
                     continue;
                 }
                 if (c == 0x10) continue;                           // DLE belongs to the host link
+                if (c == 4 && typed.empty()) {                     // Ctrl-D on an empty line
+                    line.send(out);
+                    std::printf("\r\n");
+                    return 0;
+                }
+                if (c == '\r' || c == '\n') {
+                    std::string w = typed;
+                    while (!w.empty() && w.back() == ' ') w.pop_back();
+                    while (!w.empty() && w.front() == ' ') w.erase(0, 1);
+                    typed.clear();
+                    if (w == "exit" || w == "quit") {              // let the FPGA say goodbye, then leave
+                        out.push_back('\r');
+                        line.send(out);
+                        std::string bye;
+                        try { bye = line.wait_for(kPrompt, 500); } catch (const Error&) {}
+                        bye = bye.substr(0, bye.size() >= std::strlen(kPrompt) &&
+                                                bye.compare(bye.size() - std::strlen(kPrompt), std::string::npos, kPrompt) == 0
+                                            ? bye.size() - std::strlen(kPrompt) : bye.size());
+                        if (::write(1, bye.data(), bye.size()) < 0) {}
+                        return 0;
+                    }
+                } else if (c == 127 || c == 8) {
+                    if (!typed.empty()) typed.pop_back();
+                } else if (c == 3 || c == 0x15) {
+                    typed.clear();
+                } else if (c >= 32 && c < 127) {
+                    typed.push_back(c);
+                }
                 out.push_back(c);
             }
             line.send(out);

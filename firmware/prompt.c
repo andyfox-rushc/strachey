@@ -266,9 +266,11 @@ static void cmd_help(void) {
           "  run [TICKS [LANES [SEED]]]  golden run: on-chip stimulus, checksum, speed\n"
           "  info                    the engine and the monitor\n"
           "  regex NAME EXPR [over SYMBOLS]  symbolic entry: the minimal machine of EXPR, loaded\n"
+          "  exit, quit              leave `strachey term` (so does Ctrl-D); the FPGA keeps running\n"
           "  machine                 the loaded design's machine, evaluated on the engine, minimised\n"
           "  lattice                 its substitution-property partitions (Hartmanis-Stearns)\n"
-          "  decompose NAME          its parallel decomposition as image NAME, checked on the engine\n"
+          "  decompose NAME [parallel|serial]  its decomposition as image NAME, checked on the engine\n"
+          "  cert                    the last decomposition's Lean certificate (lake env lean FILE)\n"
           "  rm NAME                 delete an image sent with `strachey put` or made at the prompt\n"
           "  Ctrl-C stops a run at the next tick; arrows recall earlier lines.\n");
 }
@@ -688,22 +690,52 @@ static void cmd_lattice(const Args *a) {
 
 // decompose NAME: the parallel decomposition of the loaded design as image NAME, checked on the
 // engine: the golden run of both gives the same checksum.
+static char cert_text[12 * 1024];       // the last decomposition's Lean certificate
+static int cert_len;
+
 static void cmd_decompose(const Args *a) {
-    if (!need_args(a, 1, 1, "decompose NAME")) return;
+    if (!need_args(a, 1, 2, "decompose NAME [parallel|serial]")) return;
+    int serial = -1;                    // -1: parallel if there is one, else serial
+    if (a->n == 3) {
+        if (!strcmp(a->v[2], "serial")) serial = 1;
+        else if (!strcmp(a->v[2], "parallel")) serial = 0;
+        else { puts_("usage: decompose NAME [parallel|serial]\n"); return; }
+    }
     const char *name = a->v[1];
     if (strlen(name) >= sizeof slots[0].name) { puts_("name too long\n"); return; }
     Slot *old = find_slot(name);
     if (old && old->builtin) { printf_("%s is built in\n", name); return; }
     if (!old && nslots == MAX_SLOTS) { puts_("no room: rm something\n"); return; }
     if (!get_machine(0)) return;
-    u32 pa, pb; int ok;
-    get_lattice(0, &pa, &pb, &ok);
-    if (!ok) { puts_("no two SP partitions meet in 0: no parallel decomposition (try: lattice)\n"); return; }
     if (old && !strcmp(cur, name)) { puts_("that would replace the loaded design: choose another name\n"); return; }
-    printf_("  p1 = "); put_part(&parts[pa]); printf_("  (%d blocks)\n", parts[pa].nblk);
-    printf_("  p2 = "); put_part(&parts[pb]); printf_("  (%d blocks)\n", parts[pb].nblk);
-    printf_("  p1 . p2 = 0, so %s = %s/p1 || %s/p2 with the outputs read from the pair of blocks\n", cur, cur, cur);
-    puts_("  (Strachey.Machine.parallel_decomposition, Strachey.Machine.outputs_reconstructed)\n");
+    u32 pa, pb; int ok;
+    u32 np = get_lattice(0, &pa, &pb, &ok);
+    static Part p1, p2;
+    if (serial == 0 && !ok) { puts_("no two SP partitions meet in 0: no parallel decomposition (try: lattice)\n"); return; }
+    if (serial == -1) serial = !ok;
+    if (serial) {
+        if (np == 0) { puts_("no SP partition besides 0 and 1: no serial decomposition either\n"); return; }
+        // the front: the SP partition whose tail is smallest, then with the fewest blocks
+        u32 best = 0, bcost = ~0u;
+        for (u32 i = 0; i < np; ++i) {
+            hs_serial_tau(&mach, &parts[i], &p2);
+            u32 cost = (p2.nblk > parts[i].nblk ? p2.nblk : parts[i].nblk) * 100 + p2.nblk + parts[i].nblk;
+            if (cost < bcost) { bcost = cost; best = i; }
+        }
+        p1 = parts[best];
+        hs_serial_tau(&mach, &p1, &p2);
+        printf_("  p  = "); put_part(&p1); printf_("  (%d blocks, SP: the front)\n", p1.nblk);
+        printf_("  t  = "); put_part(&p2); printf_("  (%d blocks: the place within p's block)\n", p2.nblk);
+        printf_("  p . t = 0, so %s = %s/p -> tail, the tail reading the front's block\n", cur, cur);
+        puts_("  (Strachey.Machine.serial_decomposition, Strachey.Machine.serial_of_partitions)\n");
+    } else {
+        p1 = parts[pa];
+        p2 = parts[pb];
+        printf_("  p1 = "); put_part(&p1); printf_("  (%d blocks)\n", p1.nblk);
+        printf_("  p2 = "); put_part(&p2); printf_("  (%d blocks)\n", p2.nblk);
+        printf_("  p1 . p2 = 0, so %s = %s/p1 || %s/p2 with the outputs read from the pair of blocks\n", cur, cur, cur);
+        puts_("  (Strachey.Machine.parallel_decomposition, Strachey.Machine.outputs_reconstructed)\n");
+    }
     char sys[40];
     {
         u32 i = 0;
@@ -711,7 +743,10 @@ static void cmd_decompose(const Args *a) {
         for (const char *q = "_hs"; *q; ++q) sys[i++] = *q;
         sys[i] = 0;
     }
-    Image *d = hs_build(im, &mach, &parts[pa], &parts[pb], sys);
+    capture_begin(cert_text, sizeof cert_text);       // the certificate, while the tables exist
+    hs_cert(&mach, &p1, &p2, serial, name, cur);
+    cert_len = capture_end();
+    Image *d = hs_build(im, &mach, &p1, &p2, serial, sys);
     if (!d) { puts_("decompose: out of memory\n"); return; }
     u32 len = sti_encode(d, store + store_top, STORE_BYTES - store_top);
     if (!len) { puts_("decompose: no room in the image store\n"); return; }
@@ -737,6 +772,15 @@ static void cmd_decompose(const Args *a) {
     printf_("  %-10s checksum %016X\n", name, r2.checksum);
     if (r1.failed || r2.failed) puts_("  a run failed\n");
     else puts_(r1.checksum == r2.checksum ? "  identical\n" : "  DIFFERENT: the decomposition is wrong\n");
+    if (cert_len > 0) printf_("a Lean certificate of it (%d bytes): cert\n", cert_len);
+    else puts_("(the Lean certificate is too large for the monitor's buffer)\n");
+}
+
+// cert: the Lean certificate of the last decomposition: check it with `lake env lean FILE`
+static void cmd_cert(const Args *a) {
+    (void)a;
+    if (cert_len <= 0) { puts_("no certificate: decompose something first\n"); return; }
+    puts_(cert_text);
 }
 
 static void cmd_rm(const Args *a) {
@@ -866,9 +910,12 @@ int main(void) {
         else if (!strcmp(c, "put")) cmd_put(&a);
         else if (!strcmp(c, "rm")) cmd_rm(&a);
         else if (!strcmp(c, "regex")) cmd_regex(&a);
+        else if (!strcmp(c, "exit") || !strcmp(c, "quit"))
+            puts_("bye. The FPGA keeps running, with its images and the loaded design: `strachey term PORT` reconnects.\n");
         else if (!strcmp(c, "machine")) cmd_machine(&a);
         else if (!strcmp(c, "lattice")) cmd_lattice(&a);
         else if (!strcmp(c, "decompose")) cmd_decompose(&a);
+        else if (!strcmp(c, "cert")) cmd_cert(&a);
         else printf_("unknown command '%s' (try: help)\n", c);
     }
 }

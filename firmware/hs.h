@@ -33,4 +33,8 @@ const char *hs_extract(const Image *im, const u32 *sbase, Mach *m);
 void hs_minimise(Mach *m);
 u32  hs_lattice(const Mach *m, Part *out, u32 cap);        // every SP partition except 0 and 1
 int  hs_pick(const Part *p, u32 np, u32 n, u32 *a, u32 *b); // a pair meeting in 0, smallest first
-Image *hs_build(const Image *orig, const Mach *m, const Part *p1, const Part *p2, const char *system);
+Image *hs_build(const Image *orig, const Mach *m, const Part *p1, const Part *p2, int serial, const char *system);
+void hs_serial_tau(const Mach *m, const Part *pi, Part *tau);   // pi . tau = 0, numbering within blocks
+// Print a Lean file proving the decomposition (Strachey.Machine.parallel_two or serial_two) for the
+// reachable machine, every side condition by `decide`.
+void hs_cert(const Mach *m, const Part *p1, const Part *p2, int serial, const char *name, const char *orig);

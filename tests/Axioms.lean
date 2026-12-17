@@ -9,3 +9,8 @@ import Strachey
 #print axioms Strachey.Sti.mmul_cast
 #print axioms Strachey.Sti.wrap_cast
 #print axioms Strachey.Sti.apply_mod
+#print axioms Strachey.Machine.outputs_reconstructed
+#print axioms Strachey.Machine.serial_decomposition
+#print axioms Strachey.Machine.serial_of_partitions
+#print axioms Strachey.Machine.parallel_two
+#print axioms Strachey.Machine.serial_two

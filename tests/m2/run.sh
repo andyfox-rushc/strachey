@@ -49,11 +49,26 @@ while read -r img t l s sum; do
     case $img in
         rnsmac) file=$T/build/rns_mac.sti ;;
         m6split) file=$ROOT/firmware/build/demos/mod6.sti ;;   # made at the prompt: must behave as mod6
+        endser) continue ;;                                     # a regex made at the prompt: no host file
         *) file=$ROOT/firmware/build/demos/$img.sti ;;
     esac
     host=$("$B" run "$file" --ticks "${t#*=}" --lanes "${l#*=}" --seed "${s#*=}" | grep -o "checksum [0-9a-f]*")
     if [ "$host" = "checksum $sum" ]; then echo "  ok    $img [$t $l $s]: prompt checksum $sum = host"
     else echo "  FAIL  $img [$t $l $s]: prompt $sum, host $host"; echo x >> "$T/fails"; fi
 done
+# every Lean certificate the FPGA printed (`cert`) checks, with standard axioms only
+LAKE=${LAKE:-$HOME/.elan/bin/lake}
+if [ -x "$LAKE" ]; then
+    awk -v d="$T" '/^strachey> cert$/{n++; f=d "/cert" n ".lean"; on=1; next} /^strachey> /{on=0} on{print > f}' "$T/sim.txt"
+    for f in "$T"/cert*.lean; do
+        [ -f "$f" ] || continue
+        ns=$(grep -o 'namespace Cert\.[A-Za-z0-9_]*' "$f" | head -1 | cut -d' ' -f2)
+        { cat "$f"; echo; echo "#print axioms $ns.decomposition"; } > "$f.chk"
+        out=$(cd "$ROOT/formal" && "$LAKE" env lean "$f.chk" 2>&1)
+        if grep -q "depends on axioms: \[propext\]" <<<"$out" && ! grep -qE "error|sorry" <<<"$out"; then
+            echo "  ok    $ns: the FPGA's certificate checks in Lean (axioms: propext)"
+        else echo "  FAIL  $ns: certificate does not check"; echo "$out" | head -5; echo x >> "$T/fails"; fi
+    done
+fi
 [ -f "$T/fails" ] && fails=$((fails + $(wc -l < "$T/fails")))
 [ $fails -eq 0 ] && echo "M2 prompt: all agree" || { echo "M2 prompt: $fails failure(s)"; exit 1; }

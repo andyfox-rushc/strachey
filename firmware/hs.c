@@ -300,7 +300,7 @@ static int finish(TB *b, Template *tp, const char *name, u32 arity, u32 nroot, c
     return !b->over;
 }
 
-Image *hs_build(const Image *orig, const Mach *m, const Part *p1, const Part *p2, const char *system) {
+Image *hs_build(const Image *orig, const Mach *m, const Part *p1, const Part *p2, int serial, const char *system) {
     const u32 X = m->nx, NI = orig->ninputs, NO = orig->nout;
     const u32 n1 = p1->nblk, n2 = p2->nblk;
     Image *im = arena_alloc(sizeof(Image));
@@ -321,21 +321,29 @@ Image *hs_build(const Image *orig, const Mach *m, const Part *p1, const Part *p2
     im->ntempl = 3;
     im->templ = arena_alloc(3 * sizeof(Template));
     if (!im->templ) return NULL;
-    // components: next block = δ_i(block, x), well defined because π_i is SP
+    // components: next block = δ_i(block, x), well defined because π_i is SP. In a serial
+    // decomposition the tail's next block depends on the front's block too: δ_2(b2, b1, x).
     const Part *ps[2] = {p1, p2};
     for (u32 i = 0; i < 2; ++i) {
         const Part *p = ps[i];
+        const int tail = serial && i == 1;
+        const u32 rows = tail ? n2 * n1 : p->nblk;
         TB b = {arena_alloc(1024 * sizeof(Node)), 0, 1024, 0};
-        i64 *val = arena_alloc(p->nblk * X * 8);
-        if (!b.nodes || !val) return NULL;
-        for (u32 blk = 0; blk < p->nblk; ++blk) {
-            u32 s = 0;
-            while (p->blk[s] != blk) ++s;
-            for (u32 x = 0; x < X; ++x) val[blk * X + x] = p->blk[m->d[s * X + x]];
+        i64 *val = arena_alloc(rows * X * 8);
+        u8 *dc = arena_alloc(rows);
+        if (!b.nodes || !val || !dc) return NULL;
+        memset(dc, 1, rows);
+        for (u32 q = 0; q < m->n; ++q) {
+            u32 row = tail ? p2->blk[q] * n1 + p1->blk[q] : p->blk[q];
+            if (!dc[row]) continue;
+            dc[row] = 0;
+            for (u32 x = 0; x < X; ++x) val[row * X + x] = p->blk[m->d[q * X + x]];
         }
-        u64 xi = x_index(&b, orig, 1, TX);
-        u64 next = table(&b, A_ARG(0), p->nblk, NULL, xi, X, val, i ? TP2 : TP1, TBOOL);
-        if (!finish(&b, &im->templ[i], i ? "step_comp2" : "step_comp1", 1 + NI, 1, &next)) return NULL;
+        u64 xi = x_index(&b, orig, tail ? 2 : 1, TX);
+        u64 rowsel = tail ? nd(&b, 3, A_PRI(OP_ADD, TS), nd(&b, 3, A_PRI(OP_MUL, TS), A_ARG(0), A_INT(n1), 0), A_ARG(1), 0)
+                          : A_ARG(0);
+        u64 next = table(&b, rowsel, rows, dc, xi, X, val, i ? TP2 : TP1, TBOOL);
+        if (!finish(&b, &im->templ[i], i ? "step_comp2" : "step_comp1", (tail ? 2 : 1) + NI, 1, &next)) return NULL;
     }
     // outputs: the state is the unique one in both blocks (the meet is 0), then λ(state, x)
     {
@@ -373,7 +381,16 @@ Image *hs_build(const Image *orig, const Mach *m, const Part *p1, const Part *p2
     bname[0] = "b";
     *t1 = TP1; *t2 = TP2; *i1 = p1->blk[0]; *i2 = p2->blk[0];
     im->procs[0] = (Proc){"comp1", 0, 1, bname, t1, i1, NI, orig->input_names, orig->input_types, 0, NULL, NULL, 0, NULL, 0};
-    im->procs[1] = (Proc){"comp2", 1, 1, bname, t2, i2, NI, orig->input_names, orig->input_types, 0, NULL, NULL, 0, NULL, 0};
+    if (serial) {           // the tail reads the front's block, then the inputs
+        const char **tin = arena_alloc((1 + NI) * sizeof(char *));
+        u32 *tint = arena_alloc((1 + NI) * 4);
+        if (!tin || !tint) return NULL;
+        tin[0] = "b1"; tint[0] = TP1;
+        for (u32 k = 0; k < NI; ++k) { tin[1 + k] = orig->input_names[k]; tint[1 + k] = orig->input_types[k]; }
+        im->procs[1] = (Proc){"tail", 1, 1, bname, t2, i2, 1 + NI, tin, tint, 0, NULL, NULL, 0, NULL, 0};
+        im->procs[0].name = "front";
+    } else
+        im->procs[1] = (Proc){"comp2", 1, 1, bname, t2, i2, NI, orig->input_names, orig->input_types, 0, NULL, NULL, 0, NULL, 0};
     oin[0] = "b1"; oin[1] = "b2"; oint[0] = TP1; oint[1] = TP2;
     for (u32 k = 0; k < NI; ++k) { oin[2 + k] = orig->input_names[k]; oint[2 + k] = orig->input_types[k]; }
     for (u32 k = 0; k < NO; ++k) {
@@ -394,7 +411,14 @@ Image *hs_build(const Image *orig, const Mach *m, const Part *p1, const Part *p2
     s3[0] = (Source){1, 0, 0};
     s3[1] = (Source){1, 1, 0};
     im->insts[0] = (Inst){"c1", 0, NI, s1};
-    im->insts[1] = (Inst){"c2", 1, NI, s1};
+    if (serial) {
+        Source *s2 = arena_alloc((NI + 1) * sizeof(Source));
+        if (!s2) return NULL;
+        s2[0] = (Source){1, 0, 0};
+        for (u32 k = 0; k < NI; ++k) s2[1 + k] = (Source){0, k, 0};
+        im->insts[1] = (Inst){"c2", 1, NI + 1, s2};
+    } else
+        im->insts[1] = (Inst){"c2", 1, NI, s1};
     im->insts[2] = (Inst){"o", 2, NI + 2, s3};
     im->nout = NO;
     im->outputs = arena_alloc(NO * sizeof(Output) + 4);
@@ -403,7 +427,129 @@ Image *hs_build(const Image *orig, const Mach *m, const Part *p1, const Part *p2
     im->nprov = 2;
     im->prov = arena_alloc(2 * sizeof(char *));
     if (!im->prov) return NULL;
-    im->prov[0] = "decomposition: Hartmanis-Stearns, two SP partitions meeting in 0 (strachey-mon)";
-    im->prov[1] = "lemmas: Strachey.Machine.parallel_decomposition, Strachey.Machine.outputs_reconstructed";
+    im->prov[0] = serial ? "decomposition: Hartmanis-Stearns serial, an SP partition and a partition meeting it in 0 (strachey-mon)"
+                         : "decomposition: Hartmanis-Stearns parallel, two SP partitions meeting in 0 (strachey-mon)";
+    im->prov[1] = serial ? "lemmas: Strachey.Machine.serial_decomposition, Strachey.Machine.serial_two"
+                         : "lemmas: Strachey.Machine.parallel_decomposition, Strachey.Machine.parallel_two";
     return im;
+}
+
+// ------------------------------------------------------------------ serial: the tail partition
+
+// τ numbers the states within each block of π: then π . τ = 0, and τ has as many blocks as π's
+// largest block.
+void hs_serial_tau(const Mach *m, const Part *pi, Part *tau) {
+    u8 seen[HS_MAX];
+    memset(seen, 0, sizeof seen);
+    tau->nblk = 0;
+    for (u32 q = 0; q < m->n; ++q) {
+        tau->blk[q] = seen[pi->blk[q]]++;
+        if (tau->blk[q] + 1u > tau->nblk) tau->nblk = tau->blk[q] + 1u;
+    }
+}
+
+// ------------------------------------------------------------------ the Lean certificate
+
+static void vec_open(void) { puts_("!["); }
+static void sep(u32 i) { if (i) puts_(", "); }
+
+void hs_cert(const Mach *m, const Part *p1, const Part *p2, int serial, const char *name, const char *orig) {
+    const u32 N = m->nst, X = m->nx, O = m->nout, n1 = p1->nblk, n2 = p2->nblk;
+    printf_("-- Strachey certificate: %s is the %s decomposition of %s (made by strachey-mon).\n", name,
+            serial ? "serial" : "parallel", orig);
+    printf_("-- M is %s's machine as read off the engine: its %d reachable states (s0 initial) and\n", orig, N);
+    puts_("-- its input combinations, numbered as at the prompt (`machine`).\n");
+    puts_("import Strachey.Machine\nimport Mathlib.Data.Fin.VecNotation\nopen Strachey\n\n");
+    printf_("namespace Cert.%s\n\n", name);
+    printf_("def M : Machine (Fin %d) (Fin %d) (List Int) where\n  δ s x := ", N, X);
+    vec_open();
+    for (u32 i = 0; i < N; ++i) {
+        sep(i); vec_open();
+        for (u32 x = 0; x < X; ++x) { sep(x); printf_("%d", m->next[i * X + x]); }
+        puts_("]");
+    }
+    puts_("] s x\n  ω s x := ");
+    vec_open();
+    for (u32 i = 0; i < N; ++i) {
+        sep(i); vec_open();
+        for (u32 x = 0; x < X; ++x) {
+            sep(x); puts_("[");
+            for (u32 k = 0; k < O; ++k) { sep(k); printf_("%D", m->outv[(i * X + x) * O + k]); }
+            puts_("]");
+        }
+        puts_("]");
+    }
+    puts_("] s x\n\n");
+    const Part *ps[2] = {p1, p2};
+    for (u32 j = 0; j < 2; ++j) {
+        printf_("def q%d : Fin %d → Fin %d := ", j + 1, N, ps[j]->nblk);
+        vec_open();
+        for (u32 i = 0; i < N; ++i) { sep(i); printf_("%d", ps[j]->blk[m->cls[i]]); }
+        puts_("]\n");
+    }
+    // the components' tables, from class representatives
+    for (u32 j = 0; j < 2; ++j) {
+        const Part *p = ps[j];
+        if (j == 1 && serial) {
+            printf_("def d2 : Fin %d → Fin %d × Fin %d → Fin %d := fun b ax => ", n2, n1, X, n2);
+            vec_open();
+            for (u32 b2 = 0; b2 < n2; ++b2) {
+                sep(b2); vec_open();
+                for (u32 b1 = 0; b1 < n1; ++b1) {
+                    sep(b1); vec_open();
+                    u32 q = 0;
+                    while (q < m->n && !(p1->blk[q] == b1 && p2->blk[q] == b2)) ++q;
+                    for (u32 x = 0; x < X; ++x) { sep(x); printf_("%d", q < m->n ? p2->blk[m->d[q * X + x]] : 0); }
+                    puts_("]");
+                }
+                puts_("]");
+            }
+            puts_("] b ax.1 ax.2\n");
+            continue;
+        }
+        printf_("def N%d : Machine (Fin %d) (Fin %d) Unit := ⟨fun b x => ", j + 1, p->nblk, X);
+        vec_open();
+        for (u32 blk = 0; blk < p->nblk; ++blk) {
+            u32 q = 0;
+            while (p->blk[q] != blk) ++q;
+            sep(blk); vec_open();
+            for (u32 x = 0; x < X; ++x) { sep(x); printf_("%d", p->blk[m->d[q * X + x]]); }
+            puts_("]");
+        }
+        puts_("] b x, fun _ _ => ()⟩\n");
+    }
+    printf_("def out : Fin %d → Fin %d → Fin %d → List Int := fun a b x => ", n1, n2, X);
+    vec_open();
+    for (u32 a = 0; a < n1; ++a) {
+        sep(a); vec_open();
+        for (u32 b = 0; b < n2; ++b) {
+            sep(b); vec_open();
+            u32 q = 0;
+            while (q < m->n && !(p1->blk[q] == a && p2->blk[q] == b)) ++q;
+            for (u32 x = 0; x < X; ++x) {
+                sep(x); puts_("[");
+                for (u32 k = 0; q < m->n && k < O; ++k) { sep(k); printf_("%D", m->outv[(m->rep[q] * X + x) * O + k]); }
+                puts_("]");
+            }
+            puts_("]");
+        }
+        puts_("]");
+    }
+    puts_("] a b x\n\n");
+    if (serial) {
+        puts_("/-- M is realised by the cascade N1 → d2, and its outputs are `out` of the cascade's state. -/\n"
+              "theorem decomposition :\n"
+              "    ∀ s is i, (q1 (M.run s is), q2 (M.run s is)) = (Machine.cascade N1 d2).run (q1 s, q2 s) is ∧\n"
+              "      M.ω (M.run s is) i =\n"
+              "        out ((Machine.cascade N1 d2).run (q1 s, q2 s) is).1 ((Machine.cascade N1 d2).run (q1 s, q2 s) is).2 i :=\n"
+              "  Machine.serial_two M N1 d2 q1 q2 out (by unfold Machine.IsHom; decide) (by decide) (by decide)\n");
+    } else {
+        puts_("/-- M is realised by N1 and N2 in parallel, and its outputs are `out` of their states. -/\n"
+              "theorem decomposition :\n"
+              "    ∀ s is i, (q1 (M.run s is), q2 (M.run s is)) = (N1.run (q1 s) is, N2.run (q2 s) is) ∧\n"
+              "      M.ω (M.run s is) i = out (N1.run (q1 s) is) (N2.run (q2 s) is) i :=\n"
+              "  Machine.parallel_two M N1 N2 q1 q2 out\n"
+              "    (by unfold Machine.IsHom; decide) (by unfold Machine.IsHom; decide) (by decide)\n");
+    }
+    printf_("\nend Cert.%s\n", name);
 }

@@ -2,7 +2,20 @@
 
 // ------------------------------------------------------------------ console
 
+static char *cap_buf;
+static u32 cap_len, cap_max;
+static int cap_over;
+void capture_begin(char *buf, u32 cap) { cap_buf = buf; cap_len = 0; cap_max = cap; cap_over = 0; }
+int capture_end(void) {
+    if (cap_buf && cap_len < cap_max) cap_buf[cap_len] = 0;
+    cap_buf = NULL;
+    return cap_over ? -1 : (int)cap_len;
+}
 void putch(int c) {
+    if (cap_buf) {
+        if (cap_len + 1 < cap_max) cap_buf[cap_len++] = (char)c; else cap_over = 1;
+        return;
+    }
     if (c == '\n') CON_DATA = '\r';
     CON_DATA = (u32)(u8)c;
 }

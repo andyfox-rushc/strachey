@@ -12,6 +12,8 @@ int  getch(void);               // waits
 int  getch_raw_nb(void);        // the device only, bypassing the type-ahead
 void unget_ch(int c);           // keep a byte for the next getch (type-ahead)
 void flush_out(void);           // wait until everything has been sent
+void capture_begin(char *buf, u32 cap);   // send output to buf instead of the console...
+int  capture_end(void);                   // ...until this: the length, -1 if it did not fit
 
 // ---- formatted output: %d %u %x (int), %D %U %X (64-bit), %s %c %%, with width, '-' and '0'
 void printf_(const char *fmt, ...);

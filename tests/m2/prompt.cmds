@@ -39,6 +39,7 @@ load mod6
 machine
 lattice
 decompose m6split
+cert
 show
 stim off
 set inc true
@@ -50,4 +51,12 @@ load traffic
 lattice
 regex ends (a|b)*abb over ab
 lattice
+decompose endser
+cert
+load endser
+run 1000 2 1
+rm endser
+load mod6
+decompose m6ser serial
+rm m6ser
 rm ends
