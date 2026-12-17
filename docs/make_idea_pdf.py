@@ -422,7 +422,7 @@ def build(out):
         "  mod 7, mod 11, mod 13 respect +, * and the next-state function   proved\n"
         "  meet = identity (7 * 11 * 13 = 1001)                              proved\n"
         "  => 3 parallel processes: Mod[7], Mod[11], Mod[13]; one map back (CRT)", code),
-        P("Illustrative. The earlier Weft RNS example wrote its three channels out by hand; here they are "
+        P("Illustrative. The prototype's RNS example wrote its three channels out by hand; here they are "
           "derived and proved. The same command applies to a state machine (Hartmanis–Stearns) or a logic "
           "function (Ashenhurst).", small)]))
     s.append(P("So the decomposition theorem is the formal route from a design to parallel hardware:", body))
@@ -530,7 +530,7 @@ def build(out):
     ], [TW * 0.40, TW * 0.60]))
 
     s.append(P("Starting point", h2))
-    s.append(P("A first version, written under the working name <b>Weft</b> (0.1), already exists in this repository. It has the typed language, the formal "
+    s.append(P("A first version, <b>Strachey 0.1</b> (originally written under the working name Weft), already exists in this repository. It has the typed language, the formal "
                "graph with written proofs, a model checker, a fast host runtime, and a 16-processor FPGA "
                "interpreter that matches the host bit for bit in simulation and over the AC701's serial link. "
                "That interpreter is a small statically scheduled processor array. It is set aside for now and "

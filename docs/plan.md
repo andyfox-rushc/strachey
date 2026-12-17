@@ -12,8 +12,8 @@ Every piece of work in this plan serves one clause of that sentence. Work that s
 
 | topic | decision |
 |---|---|
-| name | **Strachey**, after Christopher Strachey (1916–1975). The v0.1 prototype keeps its working name *Weft* and lives unchanged in `weft-0.1/`. New code uses the new name. |
-| FPGA execution | Start small with an elegant **parallel graph-reduction engine** as *the* FPGA execution unit. A fast **processor array** is wanted eventually. That area is heavily patented, so it comes after a review. Weft 0.1's overlay is its seed. |
+| name | **Strachey**, after Christopher Strachey (1916–1975). The prototype, originally written under the working name *Weft*, is now **Strachey 0.1** in `strachey-0.1/`. Every file, extension and identifier uses the new name: source `.strachey`, core graph SG (`.sg`), overlay image `.sgo`, portable image `.sti`. |
+| FPGA execution | Start small with an elegant **parallel graph-reduction engine** as *the* FPGA execution unit. A fast **processor array** is wanted eventually. That area is heavily patented, so it comes after a review. The Strachey 0.1 overlay is its seed. |
 | portability | **Compile once, run on any FPGA.** A portable image does not depend on the engine's size. Only a thin **platform layer** (clock, reset, memory, byte link) is written per FPGA. The engine may adapt an image at load time, automatically and in milliseconds on the FPGA, never with vendor tools or a host recompile. |
 | symbolic entry | **Central aim:** formal language theory → logic design → FPGA realisation. States, inputs and outputs are entered as names, including machines entered as regular expressions or grammars (Myhill–Nerode). Minimisation, decomposition and encoding are proved transformations on partitions and lattices. |
 | general partitions | Partitions of **any** value set: states, numbers, inputs. One **decomposition theorem** is proved once in Lean: partitions with the substitution property whose meet is the identity give a parallel realisation, and partition pairs give a serial one. Designers **impose** structure (`decompose … by …`), and the tools **prove** it. |
@@ -27,8 +27,8 @@ Every piece of work in this plan serves one clause of that sentence. Work that s
 
 ## Starting point (verified 2026-12-16)
 
-* **Weft 0.1** (2026-12-14): a typed language, a WG graph with prose semantics and theorems, a Python front end and reference interpreter, an explicit-state model checker, a C host runtime, and a 16-PE statically scheduled overlay. Its checksums match bit for bit in simulation and over the AC701's UART. `make test`: 26 tests pass.
-* **Reusable:** the type system and range inference, WG and its well-formedness rules, the operator table, the checksum and stimulus discipline, the UART bridge RTL, the Verilator and pty co-simulation harnesses, the AC701 build scripts, and Vivado-on-WSL.
+* **Strachey 0.1** (2026-12-14; first written as *Weft*): a typed language, an SG core graph with prose semantics and theorems, a Python front end and reference interpreter, an explicit-state model checker, a C host runtime, and a 16-PE statically scheduled overlay. Its checksums match bit for bit in simulation and over the AC701's UART. `make test`: 26 tests pass.
+* **Reusable:** the type system and range inference, SG and its well-formedness rules, the operator table, the checksum and stimulus discipline, the UART bridge RTL, the Verilator and pty co-simulation harnesses, the AC701 build scripts, and Vivado-on-WSL.
 * **Not reused now:** the overlay's static scheduler and PE array (kept for the processor-array stage).
 * **Known issues:** the 2-PE overlay build missed timing at 100 MHz (WNS −1.9 ns), and the 16-PE build was interrupted. Neither matters until the processor-array stage.
 * **Tools present:** g++, Verilator, Yosys, Vivado (Windows). **Missing:** Lean 4 (elan), Z3.
@@ -55,20 +55,20 @@ Every piece of work in this plan serves one clause of that sentence. Work that s
 * **FCore**: the small typed functional core language. It has supercombinators, `let`, `case`, constructors, literals, primitive operators, `reg`/`μ` for state, enums, ranged and modular integers, `Sym T`, and partitions as first-class values. The surface language, regular expressions and grammars, and HDL all reach it.
 * **Synchronous meaning**: a design denotes a stream function; each tick reduces the next state and the outputs. Computation within a tick always terminates (causality by construction), so reduction cores may evaluate in parallel and eagerly without changing the result.
 * **The portable image (`.sti`)**: supercombinator templates, constants, the initial graph, a symbol table (names → heap roots, for the prompt), and the process structure from decompositions. It is versioned and checksummed. It contains **nothing** that depends on core count, heap size or LUT size. The engine maps work to its cores at run time.
-* **Golden-checksum discipline** (kept from Weft): every executor (the Lean oracle, the C++ reducer, the Verilated engine and each FPGA) must produce the same splitmix64 checksum per (design, ticks, lanes, seed).
+* **Golden-checksum discipline** (kept from Strachey 0.1): every executor (the Lean oracle, the C++ reducer, the Verilated engine and each FPGA) must produce the same splitmix64 checksum per (design, ticks, lanes, seed).
 
 ### Proposed layout
 
 | path | contents |
 |---|---|
 | `formal/` | Lean 4 Lake project |
-| `spec/` | the language definition and the image format (succeeding `weft-0.1/docs/weft-spec.md`) |
+| `spec/` | the language definition and the image format (succeeding `strachey-0.1/docs/strachey-spec.md`) |
 | `cpp/` | `libstrachey`: front end, reducer, executor, REPL, `stracheydev` driver; CMake |
 | `rtl/engine/` | the parallel graph-reduction engine (portable Verilog, inferred memories only) |
 | `rtl/monitor/` | the RISC-V monitor SoC and `strachey-mon` firmware |
 | `platform/<name>/` | thin platform layers: `verilator`, `ac701`, then Gowin and Altera boards |
 | `examples/`, `tests/` | shared designs, golden checksums, transcripts |
-| `weft-0.1/` | Weft 0.1, unchanged (its own Makefile and tests); oracle and seed |
+| `strachey-0.1/` | the Strachey 0.1 prototype (its own Makefile and tests); oracle and seed |
 
 ---
 
@@ -77,11 +77,11 @@ Every piece of work in this plan serves one clause of that sentence. Work that s
 Each milestone cuts through all components at increasing scale. Each ends with acceptance tests in `make test`, and each must keep every earlier test green.
 
 ### M0: groundwork
-- Repository: `~/language_ideas/strachey` (GitHub `andyfox-rushc/strachey`); Weft 0.1 imported into `weft-0.1/` without build outputs. *(done 2026-12-16)*
+- Repository: `~/language_ideas/strachey` (GitHub `andyfox-rushc/strachey`); the prototype imported into `strachey-0.1/` without build outputs and renamed from Weft throughout. *(done 2026-12-16)*
 - Install Lean 4 (elan) and Z3 (Z3 needs `sudo apt install z3`, which the user runs).
 - Create the layout above, plus top-level `make` / CMake targets.
 - Write `spec/strachey-core.md` v0.1: FCore syntax, types and synchronous semantics, and partitions with the decomposition theorem stated. Draft the `.sti` image format.
-- **Accept:** a clean repository; Weft's 26 tests green; empty Lean, C++ and RTL builds succeed in CI-style `make check`.
+- **Accept:** a clean repository; the prototype's 26 tests green; empty Lean, C++ and RTL builds succeed in CI-style `make check`.
 
 ### M1: the thin slice (the thesis at small scale)
 One design carries everything: the `Mod[1001]` multiply–accumulate, written once, with `decompose acc by {mod 7, mod 11, mod 13}`, plus the BCD counter.
@@ -117,12 +117,12 @@ One design carries everything: the `Mod[1001]` multiply–accumulate, written on
   - Scripted terminal transcripts match in Verilator and on the board.
 
 ### M3: the language and proofs at full size
-- **C++ front end for the full language**: a port of Weft's elaborator (range inference, causality, inlining, path conditions). Python is the oracle: byte-identical graphs for all Weft examples.
+- **C++ front end for the full language**: a port of the prototype's elaborator (range inference, causality, inlining, path conditions). Python is the oracle: byte-identical graphs for all prototype examples.
 - **Representations**: `as twos`, `as rns(…)`, `Bits[n]`, abstract types; Lean refinement theorem plus per-operator lemmas (two's complement, RNS).
 - **μFP layer**: combinator library (`;`, `‖`, `map`, `row`, `col`, `fold`, `μ`) and its Lean laws: fusion, retiming, space–time folding.
 - **Memories** (`mem`, with a defined read-during-write order) on host and engine.
 - **Elaboration soundness** in Lean for the terminating fragment.
-- **Accept:** every Weft example runs as Strachey with checksums matching Weft 0.1; the representation and μFP laws used by the tools are proved; memories work on all executors.
+- **Accept:** every prototype example runs on the new toolchain with checksums matching Strachey 0.1; the representation and μFP laws used by the tools are proved; memories work on all executors.
 
 ### M4: parallel performance
 - Scale the engine: more cores (as many as the AC701 allows), a better work distribution (spark pools, work stealing), heap banking, a parallel or generational collector, and a heap in the AC701's DDR3 through the platform layer for large designs.
@@ -146,7 +146,7 @@ One design carries everything: the `Mod[1001]` multiply–accumulate, written on
 - **Accept:** a small open-source core translated, decomposed and run on host and FPGA, co-simulated against Verilator on the original RTL.
 
 ### Later stages (after M7, by decision)
-- **The fast processor array**, after a patent freedom-to-operate review. It starts from Weft 0.1's overlay and the same images: load-time scheduling onto PEs keeps them portable.
+- **The fast processor array**, after a patent freedom-to-operate review. It starts from the Strachey 0.1 overlay and the same images: load-time scheduling onto PEs keeps them portable.
 - **Native RTL lowering** for full speed (not portable; requires place-and-route), with the same semantics and proofs.
 
 ---

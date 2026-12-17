@@ -12,4 +12,4 @@ The language is named after Christopher Strachey (1916–1975).
 | `idea.txt` | the original statement of the idea |
 | `docs/strachey-idea-summary.pdf` | the agreed summary of the idea (built by `docs/make_idea_pdf.py`) |
 | `docs/plan.md` | the implementation plan: milestones M0–M7 |
-| `weft-0.1/` | the first prototype, *Weft*: typed language, model checker, C host runtime, 16-PE AC701 overlay. See `weft-0.1/README.md`; run `make test` there. |
+| `strachey-0.1/` | the first prototype, Strachey 0.1 (originally written under the working name *Weft*): typed language, model checker, C host runtime, 16-PE AC701 overlay. See `strachey-0.1/README.md`; run `make test` there. |

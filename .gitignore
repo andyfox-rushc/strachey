@@ -1,15 +1,17 @@
 # editor and Python
 *~
+*.swp
+*.swo
 __pycache__/
 *.pyc
 
-# Weft 0.1 build outputs
-weft-0.1/runtime/weftrun
-weft-0.1/examples/*.wg
-weft-0.1/examples/*.wgo
-weft-0.1/fpga/build/
-weft-0.1/fpga/vbuild/
-weft-0.1/fpga/out*/
+# Strachey 0.1 prototype build outputs
+strachey-0.1/runtime/stracheyrun
+strachey-0.1/examples/*.sg
+strachey-0.1/examples/*.sgo
+strachey-0.1/fpga/build/
+strachey-0.1/fpga/vbuild/
+strachey-0.1/fpga/out*/
 
 # Strachey build outputs
 build/
