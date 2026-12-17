@@ -35,3 +35,8 @@ import Strachey
 #print axioms Strachey.Mu.row_in_time
 #print axioms Strachey.Mu.row_append
 #print axioms Strachey.Mu.col_add
+#print axioms Strachey.Mem.readTree_eq
+#print axioms Strachey.Mem.writeWords_eq
+#print axioms Strachey.Mem.applyWrites_eq
+#print axioms Strachey.Mem.later_wins
+#print axioms Strachey.Mem.read_before_write

@@ -97,7 +97,7 @@ struct TyAst;
 using E = std::shared_ptr<const Expr>;
 using T = std::shared_ptr<const TyAst>;
 
-enum class EK { Num, Bool, Var, Field, Bin, Un, If, Let, Call, Conv };
+enum class EK { Num, Bool, Var, Field, Bin, Un, If, Let, Call, Conv, Index };
 
 struct Expr {
     explicit Expr(EK kind) : k(kind) {}
@@ -162,10 +162,17 @@ struct InstD {
     int line;
 };
 
+// mem NAME: T[N] = init: a memory of N words (M3); init is one value or a list of N
+struct MemD { std::string name; T ty; E size; std::vector<E> init; bool list = false; int line = 0; };
+// write NAME[addr] = value [when cond]
+struct WriteD { std::string name; E addr, value, cond; int line = 0; };
+
 struct ProcDecl {
     std::string name;
     std::vector<Port> inputs, outputs;
     std::vector<RegD> regs;
+    std::vector<MemD> mems;
+    std::vector<WriteD> writes;
     std::vector<NamedE> lets, nexts, assigns, asserts;
     std::vector<InstD> insts;
     std::vector<std::pair<E, int>> assumes;
@@ -242,7 +249,8 @@ E subst_states(const E& e, const std::vector<std::string>& states, const std::st
         for (auto& a : x.args) a = f(a);
         return mk(x);
     }
-    case EK::Conv: {
+    case EK::Conv:
+    case EK::Index: {
         Expr x = *e;
         x.a = f(e->a);
         return mk(x);
@@ -373,6 +381,35 @@ private:
             d.asserts.push_back({n, expr(), line});
         } else if (opt("assume")) {
             d.assumes.emplace_back(expr(), line);
+        } else if (at_id("mem") && peek().kind == TK::Id && peek(2).text == ":") {
+            i_++;
+            MemD m;
+            m.name = ident(); m.line = line;
+            eat(":");
+            m.ty = type();
+            eat("["); m.size = expr(); eat("]");
+            eat("=");
+            if (opt("[")) {
+                m.list = true;
+                m.init.push_back(expr());
+                while (opt(",")) m.init.push_back(expr());
+                eat("]");
+            } else {
+                m.init.push_back(expr());
+            }
+            d.mems.push_back(std::move(m));
+        } else if (at_id("write") && peek().kind == TK::Id && peek(2).text == "[") {
+            i_++;
+            WriteD w;
+            w.name = ident(); w.line = line;
+            eat("["); w.addr = expr(); eat("]");
+            eat("=");
+            w.value = expr();
+            if (at_id("when")) {
+                i_++;
+                w.cond = expr();
+            }
+            d.writes.push_back(std::move(w));
         } else if (t().kind == TK::Id) {
             std::string n = ident(); eat("=");
             d.assigns.push_back({n, expr(), line});
@@ -455,6 +492,11 @@ private:
         for (auto* v : {&d->lets, &d->assigns, &d->nexts, &d->asserts})
             for (auto& x : *v) x.e = sub(x.e);
         for (auto& a : d->assumes) a.first = sub(a.first);
+        for (auto& w : d->writes) {
+            w.addr = sub(w.addr);
+            w.value = sub(w.value);
+            if (w.cond) w.cond = sub(w.cond);
+        }
         return d;
     }
 
@@ -683,6 +725,14 @@ private:
                 return mk(x);
             }
             if (opt(".")) return field(n, ident(), tk.line);
+            if (opt("[")) {   // a memory read
+                Expr x(EK::Index);
+                x.name = n;
+                x.line = tk.line;
+                x.a = expr();
+                eat("]");
+                return mk(x);
+            }
             return var(n, tk.line);
         }
         err("expected an expression");
@@ -920,7 +970,7 @@ class Elaborator;
 
 struct Scope;
 struct Def {
-    enum K { In, Node, Ex, Inst } k = In;
+    enum K { In, Node, Ex, Inst, Mem } k = In;
     std::function<int()> thunk;   // In
     int node = -1;                // Node
     E expr;                       // Ex
@@ -940,6 +990,12 @@ struct Scope {
     std::map<std::string, int> memo;
     std::vector<std::string> visiting;
     std::map<std::string, int> regs;
+    struct MemState {
+        Type elem;
+        std::vector<int> words;   // the register of each word
+        std::vector<int> next;    // each word's next value, as writes accumulate
+    };
+    std::map<std::string, MemState> mems;
 
     void define(const std::string& n, Def d, int line) {
         if (defs.count(n)) serr(line, n + " defined twice in " + decl->name);
@@ -953,11 +1009,12 @@ const std::map<std::string, Op> kBinops = {
     {"!=", Op::Ne}, {"<", Op::Lt}, {"<=", Op::Le}, {"and", Op::And}, {"or", Op::Or}, {"xor", Op::Xor}};
 
 struct WorkItem {
-    enum K { Next, Assert, Assume } k;
+    enum K { Next, Assert, Assume, Write } k;
     Scope* sc;
     std::string name;
     E e;
     int line;
+    const WriteD* write = nullptr;
 };
 
 class Elaborator {
@@ -969,6 +1026,64 @@ public:
     int guard = -1;   // the path condition (node id); -1 = true
     std::vector<WorkItem> work;
     std::vector<std::unique_ptr<Scope>> scopes;
+    using Env = std::map<std::string, int>;
+    std::vector<Scope*> mem_scopes;   // scopes of the current process that declare memories
+
+    // A memory address: an Int within the memory (range inference makes it a static check).
+    int address(const E& a, Scope& sc, const Env& env, const std::string& m, std::size_t n, int line) {
+        int nid = expr(a, sc, env);
+        const Type& t = sc.b->ty(nid);
+        if (!is(t, Kind::Int) || t.lo < 0 || t.hi >= i64(n))
+            serr(line, m + ": the address has type " + pretty(t) + ", which may lie outside 0.." +
+                           std::to_string(n - 1) + "; use narrow<Int[0.." + std::to_string(n - 1) +
+                           "]>(...), sat or wrap");
+        return nid;
+    }
+
+    Scope::MemState& memory(Scope& sc, const std::string& m, int line) {
+        if (sc.fn) serr(line, "a function cannot read memory " + m + " (pass the word as an argument)");
+        auto it = sc.mems.find(m);
+        if (it == sc.mems.end()) serr(line, m + " is not a memory of " + sc.decl->name);
+        return it->second;
+    }
+
+    // Read: a balanced tree of muxes over the words the address can reach. It reads the
+    // registers, so a read sees the memory before this tick's writes (read-before-write).
+    int read(Scope& sc, const E& e, const Env& env) {
+        Scope::MemState& ms = memory(sc, e->name, e->line);
+        Builder& b = *sc.b;
+        int a = address(e->a, sc, env, e->name, ms.words.size(), e->line);
+        std::function<int(i64, i64)> sel = [&](i64 lo, i64 hi) -> int {
+            if (lo == hi) return ms.words[lo];
+            i64 mid = (lo + hi + 1) / 2;
+            int c = b.op(Op::Lt, {a, b.cnst(tint(mid, mid), mid)}, nullptr, e->line);
+            int l = sel(lo, mid - 1), r = sel(mid, hi);
+            return b.op(Op::Mux, {c, l, r}, nullptr, e->line);
+        };
+        return sel(b.ty(a).lo, b.ty(a).hi);
+    }
+
+    // Write: each word the address can reach takes the value when enabled and addressed.
+    // Writes apply in statement order, so of two writes to one word in a tick the later wins.
+    void write(const WorkItem& w) {
+        Scope& sc = *w.sc;
+        Builder& b = *sc.b;
+        const WriteD& wd = *w.write;
+        Scope::MemState& ms = memory(sc, wd.name, wd.line);
+        int a = address(wd.addr, sc, {}, wd.name, ms.words.size(), wd.line);
+        int v = coerce(expr(wd.value, sc, {}), ms.elem, b, wd.line, "write " + sc.prefix + wd.name);
+        int en = -1;
+        if (wd.cond) {
+            en = expr(wd.cond, sc, {});
+            if (!is(b.ty(en), Kind::Bool)) serr(wd.line, "write " + wd.name + ": the condition is not Bool");
+        }
+        const Type at = b.ty(a);
+        for (i64 k = at.lo; k <= at.hi; ++k) {
+            int hit = at.lo == at.hi ? b.cnst(tbool(), 1) : b.op(Op::Eq, {a, b.cnst(tint(k, k), k)}, nullptr, wd.line);
+            int c = en < 0 ? hit : b.op(Op::And, {en, hit}, nullptr, wd.line);
+            ms.next[k] = b.op(Op::Mux, {c, v, ms.next[k]}, nullptr, wd.line);
+        }
+    }
 
     Type type(const T& t) {
         try {
@@ -1042,8 +1157,6 @@ public:
         if (is(tc, Kind::Mod) && is(ta, Kind::Int)) return {b.op(Op::Wrap, {a}, &tc, line), c};
         return {a, c};
     }
-
-    using Env = std::map<std::string, int>;
 
     int expr(const E& e, Scope& sc, const Env& env) {
         Builder& b = *sc.b;
@@ -1130,6 +1243,7 @@ public:
             return b.op(e->op == "wrap" ? Op::Wrap : Op::Sat, {x}, &tt, e->line);
         }
         case EK::Call: return call(e, sc, env);
+        case EK::Index: return read(sc, e, env);
         }
         serr(e->line, "cannot elaborate this expression");
     }
@@ -1186,6 +1300,27 @@ public:
             d.node = rid;
             sc.defs[r.name] = d;
         }
+        for (auto& m : decl.mems) {
+            Type ty = type(m.ty);
+            i64 n = const_value(m.size, m.line);
+            if (n < 1 || n > 4096) serr(m.line, "mem " + m.name + ": size " + std::to_string(n) + " is not in 1..4096");
+            if (m.list && i64(m.init.size()) != n)
+                serr(m.line, "mem " + m.name + ": " + std::to_string(m.init.size()) + " initial values for " +
+                                 std::to_string(n) + " words");
+            Scope::MemState ms;
+            ms.elem = ty;
+            for (i64 k = 0; k < n; ++k) {
+                i64 iv = const_value(m.list ? m.init[k] : m.init[0], m.line);
+                if (!ty.contains(iv))
+                    serr(m.line, "mem " + m.name + ": initial value " + std::to_string(iv) + " not in " + pretty(ty));
+                ms.words.push_back(b.leaf(sg::NodeKind::Reg, ty, prefix + m.name + "[" + std::to_string(k) + "]", iv));
+            }
+            ms.next = ms.words;
+            Def d; d.k = Def::Mem;
+            sc.define(m.name, d, m.line);
+            sc.mems[m.name] = std::move(ms);
+            mem_scopes.push_back(&sc);
+        }
         for (auto& l : decl.lets) {
             Def d; d.k = Def::Ex;
             d.expr = l.e; d.line = l.line;
@@ -1239,6 +1374,11 @@ public:
             if (!sc.regs.count(n.name)) serr(n.line, "next " + n.name + ": " + n.name + " is not a register");
             work.push_back({WorkItem::Next, &sc, n.name, n.e, n.line});
         }
+        for (auto& w : decl.writes) {
+            WorkItem it{WorkItem::Write, &sc, w.name, w.value, w.line};
+            it.write = &w;
+            work.push_back(it);
+        }
         for (auto& a : decl.asserts) work.push_back({WorkItem::Assert, &sc, prefix + a.name, a.e, a.line});
         for (auto& a : decl.assumes) work.push_back({WorkItem::Assume, &sc, "", a.first, a.second});
         return &sc;
@@ -1257,6 +1397,7 @@ int Scope::lookup(const std::string& n, int line) {
     const Def& d = it->second;
     if (d.k == Def::Node) return d.node;
     if (d.k == Def::Inst) serr(line, n + " is an instance; use " + n + ".<output>");
+    if (d.k == Def::Mem) serr(line, n + " is a memory; read a word with " + n + "[address]");
     for (std::size_t i = 0; i < visiting.size(); ++i)
         if (visiting[i] == n) {
             std::string cyc;
@@ -1335,6 +1476,7 @@ sg::Proc Elaborator::proc_graph(const ProcDecl& decl) {
         inputs.emplace_back(p.name, [nid] { return nid; });
     }
     work.clear();
+    mem_scopes.clear();
     Scope* top = make_scope(decl, "", b, inputs);
     std::vector<std::pair<std::string, int>> outs, asserts;
     std::vector<int> assumes;
@@ -1347,6 +1489,10 @@ sg::Proc Elaborator::proc_graph(const ProcDecl& decl) {
     for (std::size_t i = 0; i < work.size(); ++i) {
         WorkItem w = work[i];
         int nid = expr(w.e, *w.sc, {});
+        if (w.k == WorkItem::Write) {
+            write(w);
+            continue;
+        }
         if (w.k == WorkItem::Next) {
             int rid = w.sc->regs.at(w.name);
             nexts[rid] = coerce(nid, b.ty(rid), b, w.line, "next " + w.sc->prefix + w.name);
@@ -1358,6 +1504,11 @@ sg::Proc Elaborator::proc_graph(const ProcDecl& decl) {
             assumes.push_back(nid);
         }
     }
+    for (Scope* sc : mem_scopes)
+        for (auto& [name, ms] : sc->mems)
+            for (std::size_t k = 0; k < ms.words.size(); ++k)
+                if (ms.next[k] != ms.words[k])
+                    nexts[ms.words[k]] = coerce(ms.next[k], ms.elem, b, 0, "write " + sc->prefix + name);
     return compact(decl.name, b.nodes, nexts, outs, asserts, assumes);
 }
 
@@ -1411,7 +1562,7 @@ sg::System Elaborator::system(const ProcDecl& decl, std::vector<sg::Proc>& procs
         s.outputs.emplace_back(a.name, src.a, src.b);
     }
     if (!decl.lets.empty() || !decl.regs.empty() || !decl.nexts.empty() || !decl.asserts.empty() ||
-        !decl.assumes.empty())
+        !decl.assumes.empty() || !decl.mems.empty() || !decl.writes.empty())
         serr(decl.line, "a system only contains inst statements and output connections");
     return s;
 }

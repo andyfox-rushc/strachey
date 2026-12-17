@@ -1,0 +1,44 @@
+-- M3: memories. A 16-word FIFO whose buffer is a `mem`, and a register file with two
+-- write ports. A memory read sees the contents before this tick's writes; of two writes to
+-- one word in the same tick, the later statement wins.
+
+type Word = Int[0..255]
+type Ptr = Int[0..15]
+
+proc fifo(push: Bool, pop: Bool, d: Word) -> (q: Word, count: Int[0..16]) {
+  mem buf: Word[16] = 0
+  reg wp: Ptr = 0
+  reg rp: Ptr = 0
+  reg n: Int[0..16] = 0
+  reg out: Word = 0
+  let can_push = push and n < 16
+  let can_pop = pop and n > 0
+  write buf[wp] = d when can_push
+  next wp = wrap<Ptr>(wp + (if can_push then 1 else 0))
+  next rp = wrap<Ptr>(rp + (if can_pop then 1 else 0))
+  next n = narrow<Int[0..16]>(n + (if can_push then 1 else 0) - (if can_pop then 1 else 0))
+  next out = if can_pop then buf[rp] else out
+  q = out
+  count = n
+  assert not_both_ends: not (n == 0 and can_pop)
+}
+
+proc regfile(wa: Int[0..7], wb: Int[0..7], va: Word, vb: Word, we: Bool, ra: Int[0..7])
+    -> (r: Word, s: Word) {
+  mem rf: Word[8] = [1, 2, 3, 5, 8, 13, 21, 34]
+  reg last: Word = 0
+  write rf[wa] = va when we
+  write rf[wb] = vb              -- port b writes every tick, and wins on a clash
+  next last = rf[ra]
+  r = last
+  s = rf[wrap<Int[0..7]>(ra + 1)]
+}
+
+system memories(push: Bool, pop: Bool, d: Word, wa: Int[0..7], wb: Int[0..7], we: Bool,
+                ra: Int[0..7], e: Word) -> (q: Word, count: Int[0..16], r: Word) {
+  inst f = fifo(push, pop, d)
+  inst g = regfile(wa, wb, d, e, we, ra)
+  q = f.q
+  count = f.count
+  r = g.r
+}

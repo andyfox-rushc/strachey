@@ -6,3 +6,4 @@ public import Strachey.Sti
 public import Strachey.Image
 public import Strachey.Repr
 public import Strachey.Mu
+public import Strachey.Mem
