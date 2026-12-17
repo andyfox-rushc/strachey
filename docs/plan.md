@@ -185,29 +185,31 @@ One design carries everything: the `Mod[1001]` multiply–accumulate, written on
 - **Load-time adaptation**: the engine sizes the heap and places the process structure on its cores from the image alone.
 - Benchmarks: ring, FIR, decomposed RNS designs, FSM sets. Report ticks/s and speedup against the single-thread C++ host.
 - **Accept:** identical checksums at every core count; a published benchmark table; the image unchanged across all runs. The ≥ 100× ambition is reported honestly against measurement.
-- **Status 2026-12-17: in progress.** The engine is 2.5–5× faster per core than in M1, and an 8-core AC701 build meets 80 MHz after placement. It beats one host thread only on the largest design so far: the ≥ 100× ambition is far off.
+- **Status 2026-12-17: in progress.** The engine is 3.5–7× faster per core than in M1, and an 8-core AC701 build met 80 MHz after placement. It beats one host thread only on the largest design so far, by 1.5×: the ≥ 100× ambition is far off.
   - *In-order core.* M1's core reduced demand-driven, with an evaluation stack. The Lean semantics (`evalTemplate` in `formal/Strachey/Sti.lean`) evaluates every local of a template in order, and every operator is strict. So the M4 core (`rtl/engine/strachey_core.v`) streams a template's nodes through a six-stage pipeline (fetch, code read, decode, operand read, E1 operand select, E2 operate), with forwarding of the last two results. It finishes about one node a cycle. mul, mmul, div, mod and a wrap from outside its type stall in a sequential unit.
   - *Divider.* `rtl/engine/strachey_div.v`, radix 16 (four quotient bits a step from precomputed multiples), takes 17.4 cycles on average against 65 before. `platform/verilator/div_test` checks 200,000 divisions against integer arithmetic.
   - *Code bank.* The code, root, template and type tables live in one true dual-port block RAM per pair of cores (`strachey_codebank.v`), which halves their block RAM.
-  - *Timing.* A routed 8-core build first missed 80 MHz by 6.2 ns. `make -C platform/ac701 analyse` (placement only, about 20 minutes) found the paths: the engine's choice of the first failure across cores (now a scan, one core a cycle, only in a failing tick) and the core's execute stage (now split into E1 and E2, with madd/msub as one carry chain). After placement 8 cores have +1.1 ns of slack, using 60% of the LUTs, 98% of the block RAM (357 of 365) and 19% of the DSPs. The routed bitstream is being confirmed.
+  - *Controller.* A profile showed the cores running only 23–39% of a small design's tick. The rest went on two hashes and a division per input and two hashes per output. The inner hash of each pair depends on the lane only, so it is computed once per lane. A background unit folds tick t−1's outputs into the checksum and draws tick t+1's stimulus while the cores evaluate tick t. Between ticks only copies remain: outputs, registers and the buffered stimulus. The checksum is a sum, so the folding order does not change it.
+  - *Timing.* A routed 8-core build first missed 80 MHz by 6.2 ns. `make -C platform/ac701 analyse` (placement only, about 20 minutes) found the paths: the engine's choice of the first failure across cores (now a scan, one core a cycle, only in a failing tick) and the core's execute stage (now split into E1 and E2, with madd/msub as one carry chain). After placement 8 cores had +1.1 ns of slack, using 60% of the LUTs, 98% of the block RAM (357 of 365) and 19% of the DSPs (before the controller change). A routed build with the current controller is being confirmed.
   - *Tests.* `make m4` (`tests/m4/run.sh`): the divider, 300 random programs (from the language fuzz, and wide arithmetic at range edges) on 1 and 4 cores against the host, and the choice of the first failure when instances on several cores fail in one tick (instance and value, which M1's check does not compare). Mutants without the new forwarding, or taking the last failing core, fail these tests. M1's executors and M2's prompt (with regenerated cycle counts) agree.
   - *Benchmark* (`tests/m4/bench.sh 1 4 8`: ticks/s; the engine's figures come from the cycle-exact Verilator model at 80 MHz, which M1's board run matched to the cycle; every run also checks the checksum against the host's):
 
     | design | nodes/tick | host, 1 thread | M1 engine, 1 core | engine, 1 core | 4 cores | 8 cores |
     |---|---|---|---|---|---|---|
-    | ring64 | 1536 | 35,026 | 2,189 | 7,516 | 26,311 | 45,115 |
-    | mac_split | 32 | 1,242,236 | — | 142,874 | 205,049 | 215,239 |
-    | rns_mac | 30 | 1,492,537 | — | 161,302 | 233,209 | 246,397 |
-    | fir | 8 | 4,347,826 | 206,000 | 379,859 | 379,859 | 379,859 |
-    | traffic | 32 | 1,459,854 | 96,000 | 266,764 | 266,764 | 266,764 |
-    | machines | 48 | 896,861 | — | 161,351 | 179,447 | 179,447 |
-    | fifo | 165 | 291,121 | 21,000 | 77,950 | 88,124 | 88,124 |
-    | bits | 304 | 158,103 | 12,500 | 38,153 | 38,153 | 38,153 |
+    | ring64 | 1536 | 32,051 | 2,189 | 7,587 | 27,211 | 47,830 |
+    | mac_split | 32 | 1,204,819 | — | 269,107 | 367,135 | 367,143 |
+    | rns_mac | 30 | 1,250,000 | — | 290,591 | 425,720 | 425,733 |
+    | fir | 8 | 4,255,319 | 206,000 | 729,129 | 729,129 | 729,129 |
+    | traffic | 32 | 1,273,885 | 96,000 | 482,087 | 482,087 | 482,087 |
+    | machines | 48 | 803,213 | — | 294,216 | 294,220 | 294,220 |
+    | fifo | 165 | 271,370 | 21,000 | 144,718 | 144,733 | 144,733 |
+    | bits | 304 | 157,109 | 12,500 | 54,928 | 54,928 | 54,928 |
 
-  - *Where the time goes.* On ring64, modular multiplies (`Mod[65521]`) cost a multiply and a divider pass each, about 25 cycles. Small designs have one or a few instances, so extra cores do not help, and the per-tick work of the controller dominates them: a hash pair and a division per input stimulus, about three cycles per register commit, and output hashing. Each job also pays for its header, argument gathering and root tuple.
+    The host's figures vary by about 10% between runs, as the machine is shared; the engine's are exact cycle counts.
+  - *Where the time goes.* On ring64, modular multiplies (`Mod[65521]`) cost a multiply and a divider pass each, about 25 cycles. Small designs have one or a few instances, so extra cores do not help. Their ticks are now mostly job overhead (header, argument gathering, root tuple) and the copies between ticks: outputs and register commits take about three cycles each.
   - *Not yet done:*
     - Barrett reduction for mmul (a reciprocal per type, computed by the loader, so the image is unchanged).
-    - A pipelined per-tick controller, with the next tick's stimulus overlapping the current tick.
+    - Pipelined copies between ticks (one word a cycle), and the next job's header and arguments overlapping the current job.
     - More than one sequential operation in flight.
     - A heap or memories in DDR3 or block RAM.
     - Work distribution beyond the loader's static placement.

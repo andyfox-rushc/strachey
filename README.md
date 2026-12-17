@@ -60,7 +60,7 @@ Memories and `Bits[n]` are desugared into the core (registers, mux trees and exa
 
 ## A faster engine (M4, in progress)
 
-The Lean semantics evaluates a template's locals in order, and every operator is strict. So each engine core streams a template's nodes through a six-stage pipeline with forwarding, and finishes about one node a cycle (`rtl/engine/strachey_core.v`). Multiplies and divisions go to a sequential unit with a radix-16 divider. Per core this is 2.5–5× faster than M1's engine. An 8-core AC701 build meets 80 MHz after placement (`make -C platform/ac701 analyse NCORES=8`) and fills 98% of the block RAM.
+The Lean semantics evaluates a template's locals in order, and every operator is strict. So each engine core streams a template's nodes through a six-stage pipeline with forwarding, and finishes about one node a cycle (`rtl/engine/strachey_core.v`). Multiplies and divisions go to a sequential unit with a radix-16 divider. While the cores evaluate a tick, the controller folds the previous tick's outputs into the checksum and draws the next tick's stimulus. Per core the engine is 3.5–7× faster than M1's. An 8-core AC701 build meets 80 MHz after placement (`make -C platform/ac701 analyse NCORES=8`) and fills 98% of the block RAM.
 
 ```
 make m4                                   # divider, engine fuzz, first failure across cores
@@ -68,7 +68,7 @@ make -C platform/verilator build/engine_sim_8
 tests/m4/bench.sh 1 4 8                   # ticks/s: host (1 thread) against 1, 4, 8 cores
 ```
 
-On a 64-cell ring, 8 cores run at 45,000 ticks/s, 1.3× one host thread. On small designs the engine is still 3–11× slower than the host: the per-tick control and modular multiplies dominate there. `docs/plan.md` has the full table and the next steps.
+On a 64-cell ring, 8 cores run at 47,800 ticks/s, 1.5× one host thread. On small designs the engine is still 2–6× slower than the host: there, the cost of starting each job (header, arguments, root tuple) dominates. `docs/plan.md` has the full table and the next steps.
 
 ## The prompt on the FPGA (M2)
 

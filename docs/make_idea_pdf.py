@@ -590,10 +590,10 @@ def build(out):
          "declarations, abstract types, surface \u03bcFP combinators, memories in block RAM (M4)."],
         ["M4 parallel performance",
          "<b>In progress.</b> The Lean semantics evaluates a template\u2019s locals in order, so the new core streams them "
-         "through a six-stage pipeline with forwarding, about one node a cycle. A radix-16 divider and shared code tables "
-         "come with it. Per core the engine is 2.5\u20135\u00d7 faster than in M1, and an 8-core AC701 build meets 80 MHz "
-         "after placement. On a 64-cell ring, 8 cores run 1.3\u00d7 faster than one host thread. On small designs the "
-         "engine is still 3\u201311\u00d7 slower, because per-tick control and modular multiplies dominate. "
+         "through a six-stage pipeline with forwarding, about one node a cycle. A radix-16 divider, shared code tables and "
+         "a controller that draws stimulus while the cores evaluate come with it. Per core the engine is 3.5\u20137\u00d7 faster "
+         "than in M1, and an 8-core AC701 build met 80 MHz after placement. On a 64-cell ring, 8 cores run 1.5\u00d7 faster "
+         "than one host thread. On small designs the engine is still 2\u20136\u00d7 slower, because per-job overhead dominates. "
          "<i>Finding:</i> the \u2265\u2009100\u00d7 ambition is far off; the next steps are known and measured."],
         ["M5\u2013M7", "Not started: logic decomposition, other vendors, HDL front end, processor array."],
     ], [TW * 0.24, TW * 0.76]))
