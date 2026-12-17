@@ -133,20 +133,53 @@ module strachey_engine #(
     reg          d_go;  reg [63:0] d_n, d_d;  wire d_done;  wire [127:0] d_q;  wire [63:0] d_r;
     strachey_div sdiv (.clk(clk), .rst(rst), .start(d_go), .n({64'd0, d_n}), .d(d_d), .done(d_done), .q(d_q), .r(d_r));
 
+    // ------------------------------------------------------------ per-lane tables, stimulus buffer
+    // The stimulus of input k at (tick, lane) is lo_k + H(seed, tick ^ H(k, lane)) mod card_k, and
+    // output k at (tick, lane) adds H(out_k, tick ^ H(k, lane ^ 5157h)) to the checksum. The inner
+    // hashes depend on the lane only: they are computed once per lane (E_LANE) into lin_m, lout_m.
+    // The background unit (B_*) then needs one hash per input and per output each tick, and does
+    // it while the cores evaluate: it folds the previous tick's outputs (from outv_m) into the
+    // checksum and draws the next tick's stimulus into sb_m. Distributed RAM: the block RAM is
+    // the cores'.
+    (* ram_style = "distributed" *) reg [63:0] lin_m  [0:(1<<XA)-1];
+    (* ram_style = "distributed" *) reg [63:0] lout_m [0:(1<<XA)-1];
+    (* ram_style = "distributed" *) reg [63:0] sb_m   [0:(1<<XA)-1];
+    reg  [XA-1:0] b_xa;                          // the background unit's table address
+    reg  [63:0]   lin_q, lout_q, sb_q, b_ov_q, b_inlo_q, b_incd_q;
+    reg  [XA-1:0] sb_ra;
+    reg           lin_we, lout_we, sb_we;  reg [XA-1:0] l_wa, sb_wa;  reg [63:0] l_wd, sb_wd;
+    always @(posedge clk) begin
+        if (lin_we)  lin_m[l_wa]  <= l_wd;
+        if (lout_we) lout_m[l_wa] <= l_wd;
+        if (sb_we)   sb_m[sb_wa]  <= sb_wd;
+        lin_q <= lin_m[b_xa]; lout_q <= lout_m[b_xa]; b_ov_q <= outv_m[b_xa];
+        b_inlo_q <= inlo_m[b_xa]; b_incd_q <= incd_m[b_xa];
+        sb_q <= sb_m[sb_ra];
+    end
+    localparam [3:0] B_IDLE = 0, B_F0 = 1, B_F1 = 2, B_F2 = 3, B_F3 = 4, B_P0 = 5, B_P1 = 6,
+                     B_P2 = 7, B_P3 = 8, B_P4 = 9;
+    reg [3:0]  bs;
+    reg [63:0] bk;                    // the background unit's index
+    reg        b_fold, b_pref;        // its two jobs: fold outputs of b_ft; draw stimulus for b_pt
+    reg [63:0] b_ft, b_pt;
+    reg        fold_pend;             // outv_m holds outputs of tick fold_t not yet folded
+    reg [63:0] fold_t;
+    wire       b_idle = (bs == B_IDLE);
+
     // ------------------------------------------------------------ readable state and outputs
     // Every state write is a broadcast through the cores' write port (c_wsel 7), so the shadow
     // copy simply mirrors those writes.
-    reg ov_we; reg [63:0] ov_d;
+    reg ov_we; reg [XA-1:0] ov_wa; reg [63:0] ov_d;
     always @(posedge clk) begin
         if (c_we && c_wsel == 3'd7) shadow_m[c_waddr[SA-1:0]] <= c_wdata;
-        if (ov_we) outv_m[i[XA-1:0]] <= ov_d;
+        if (ov_we) outv_m[ov_wa] <= ov_d;
     end
 
     // ------------------------------------------------------------ controller
-    localparam [4:0] E_IDLE = 0, E_INIT = 1, E_INIT1 = 2, E_STIM = 3, E_STIM1 = 4, E_STIM2 = 5,
-                     E_STIM3 = 6, E_STIM4 = 7, E_GO = 8, E_RUN = 9, E_COMMIT = 10, E_COMMIT1 = 11,
-                     E_OUT = 12, E_OUT1 = 13, E_OUT2 = 14, E_OUT3 = 15, E_NEXT = 16, E_FAIL = 17,
-                     E_WAIT = 18, E_FREC = 19, E_FSCAN = 20;
+    localparam [4:0] E_IDLE = 0, E_INIT = 1, E_INIT1 = 2, E_LANE = 3, E_LANE1 = 4, E_LANE2 = 5,
+                     E_SYNC = 6, E_STIM4 = 7, E_GO = 8, E_RUN = 9, E_COMMIT = 10, E_COMMIT1 = 11,
+                     E_OUT = 12, E_OUT1 = 13, E_OUT2 = 14, E_COPY = 15, E_NEXT = 16, E_FAIL = 17,
+                     E_WAIT = 18, E_FREC = 19, E_FSCAN = 20, E_COPY1 = 21, E_DRAIN = 22, E_FWAIT = 23;
     reg [4:0]  es, eret;
     reg [63:0] i;          // loop index
     reg [63:0] tmp;
@@ -166,7 +199,7 @@ module strachey_engine #(
 
     always @(posedge clk) begin
         go <= 1'b0; h_go <= 1'b0; d_go <= 1'b0;
-        c_we <= 1'b0; ov_we <= 1'b0;
+        c_we <= 1'b0; ov_we <= 1'b0; lin_we <= 1'b0; lout_we <= 1'b0; sb_we <= 1'b0;
         if (host_core_w && !running) begin
             c_we <= 1'b1;
             c_wsel <= (region == 4'd5) ? 3'd6 : (region == 4'd10) ? 3'd7 : region[2:0];
@@ -182,43 +215,65 @@ module strachey_engine #(
         if (running) cycles <= cycles + 1'b1;
         if (rst) begin
             es <= E_IDLE; running <= 1'b0; done_flag <= 1'b0; failed <= 1'b0; hold <= 1'b0; stop_req <= 1'b0;
+            bs <= B_IDLE; fold_pend <= 1'b0;
             tick <= 64'd0; lane <= 64'd0; checksum <= 64'd0;
         end else case (es)
         E_IDLE:
             if (host_we && region == 4'd0 && off[7:0] == 8'd16 && host_wdata[1:0] != 2'd0) begin
                 running <= 1'b1; done_flag <= 1'b0; failed <= 1'b0; cycles <= 64'd0;
-                hold <= host_wdata[2]; stop_req <= 1'b0;
+                hold <= host_wdata[2]; stop_req <= 1'b0; fold_pend <= 1'b0;
                 if (host_wdata[0]) begin         // start: initial state, tick 0, lane 0
                     tick <= 64'd0; lane <= 64'd0; checksum <= 64'd0;
                     i <= nin; es <= E_INIT;
                 end else begin                   // continue from the current state and tick
-                    i <= 64'd0; es <= E_STIM;
+                    i <= 64'd0; es <= E_LANE;
                 end
             end
         E_WAIT: es <= eret;
         // ---- state := initial values (registers only; inputs are drawn each tick)
-        E_INIT: if (i == nstate) begin i <= 64'd0; es <= E_STIM; end
+        E_INIT: if (i == nstate) begin i <= 64'd0; es <= E_LANE; end
                 else begin m_sa <= i[SA-1:0]; eret <= E_INIT1; es <= E_WAIT; end
         E_INIT1: begin
             c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, i[SA-1:0]}; c_wdata <= init_q; c_wmask <= {NCORES{1'b1}};
             i <= i + 1'b1; es <= E_INIT;
         end
-        // ---- stimulus for input i
-        E_STIM: if (i == nin || hold) es <= E_GO;
-                else begin m_xa <= i[XA-1:0]; h_a <= i; h_b <= lane; h_go <= 1'b1; es <= E_STIM1; end
-        E_STIM1: if (h_done) begin h_a <= seed; h_b <= tick ^ h_y; h_go <= 1'b1; es <= E_STIM2; end
-        E_STIM2: if (h_done) begin d_n <= h_y; d_d <= incd_q; d_go <= 1'b1; es <= E_STIM3; end
-        E_STIM3: if (d_done) begin
-            c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, i[SA-1:0]}; c_wdata <= inlo_q + d_r; c_wmask <= {NCORES{1'b1}};
-            i <= i + 1'b1; es <= E_STIM;
+        // ---- the lane's tables: lin[k] = H(k, lane), lout[k] = H(k, lane ^ 5157h); the unit is idle
+        E_LANE: if (i >= nin && i >= nout) begin
+                    // then this tick's stimulus, drawn by the background unit
+                    if (!hold) begin b_pref <= 1'b1; b_pt <= tick; b_fold <= 1'b0; bk <= 64'd0; bs <= B_P0; end
+                    es <= E_SYNC;
+                end else begin h_a <= i; h_b <= lane; h_go <= 1'b1; es <= E_LANE1; end
+        E_LANE1: if (h_done) begin
+            lin_we <= (i < nin); l_wa <= i[XA-1:0]; l_wd <= h_y;
+            h_a <= i; h_b <= lane ^ 64'h5157; h_go <= 1'b1; es <= E_LANE2;
         end
-        // ---- one parallel tick
-        E_GO:  begin go <= 1'b1; es <= E_STIM4; end
+        E_LANE2: if (h_done) begin
+            lout_we <= (i < nout); l_wa <= i[XA-1:0]; l_wd <= h_y;
+            i <= i + 1'b1; es <= E_LANE;
+        end
+        // ---- before a tick: the unit has drawn its stimulus; copy it into the state
+        E_SYNC: if (b_idle) begin i <= 64'd0; es <= hold ? E_GO : E_COPY; end
+        E_COPY: if (i == nin) es <= E_GO;
+                else begin sb_ra <= i[XA-1:0]; eret <= E_COPY1; es <= E_WAIT; end
+        E_COPY1: begin
+            c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, i[SA-1:0]}; c_wdata <= sb_q; c_wmask <= {NCORES{1'b1}};
+            i <= i + 1'b1; es <= E_COPY;
+        end
+        // ---- one parallel tick; meanwhile the unit folds the last tick's outputs and draws the next
+        // tick's stimulus (if the next tick is in this lane)
+        E_GO:  begin
+            go <= 1'b1; es <= E_STIM4;
+            b_fold <= fold_pend; b_ft <= fold_t; fold_pend <= 1'b0;
+            b_pref <= !hold && (tick + 1'b1 < ticks); b_pt <= tick + 1'b1;
+            bk <= 64'd0; bs <= fold_pend ? B_F0 : (!hold && (tick + 1'b1 < ticks)) ? B_P0 : B_IDLE;
+        end
         E_STIM4: es <= E_RUN;                 // let the cores drop `done`
         E_RUN: if (all_done) begin
-            if (any_fail) begin fs <= {(CB+1){1'b0}}; fc_v <= 1'b0; es <= E_FSCAN; end
-            else begin i <= 64'd0; es <= E_OUT; end
+            if (any_fail) es <= E_FWAIT;
+            else es <= E_OUT;
+            i <= 64'd0;
         end
+        E_FWAIT: if (b_idle) begin fs <= {(CB+1){1'b0}}; fc_v <= 1'b0; es <= E_FSCAN; end
         E_FSCAN:
             if (fs == NCORES) es <= E_FREC;
             else begin
@@ -233,15 +288,16 @@ module strachey_engine #(
             f_value <= c_fval[64*fc_q +: 64];
             es <= E_FAIL;
         end
-        // ---- fold outputs into the checksum
-        E_OUT: if (i == nout) begin i <= nin; es <= E_COMMIT; end
-               else begin m_xa <= i[XA-1:0]; h_a <= i; h_b <= lane ^ 64'h5157; h_go <= 1'b1; es <= E_OUT1; end
-        E_OUT1: if (h_done) begin tmp <= h_y; o_ra <= outt_q[16 +: OA]; eret <= E_OUT2; es <= E_WAIT; end
+        // ---- copy the outputs into outv_m (the unit folds them during the next tick); the unit
+        // must be idle, as it reads outv_m
+        E_OUT: if (!b_idle) ;
+               else if (i == nout) begin fold_pend <= 1'b1; fold_t <= tick; i <= nin; es <= E_COMMIT; end
+               else begin m_xa <= i[XA-1:0]; eret <= E_OUT1; es <= E_WAIT; end
+        E_OUT1: begin o_ra <= outt_q[16 +: OA]; eret <= E_OUT2; es <= E_WAIT; end
         E_OUT2: begin
-            h_a <= c_o[64*outt_q[CB-1:0] +: 64]; h_b <= tick ^ tmp; h_go <= 1'b1; es <= E_OUT3;
-            ov_we <= 1'b1; ov_d <= c_o[64*outt_q[CB-1:0] +: 64];
+            ov_we <= 1'b1; ov_wa <= i[XA-1:0]; ov_d <= c_o[64*outt_q[CB-1:0] +: 64];
+            i <= i + 1'b1; es <= E_OUT;
         end
-        E_OUT3: if (h_done) begin checksum <= checksum + h_y; i <= i + 1'b1; es <= E_OUT; end
         // ---- commit: broadcast each register's next value from its owner
         E_COMMIT: if (i == nstate) es <= E_NEXT;
                   else begin m_sa <= i[SA-1:0]; n_ra <= i[SA-1:0]; eret <= E_COMMIT1; es <= E_WAIT; end
@@ -250,14 +306,40 @@ module strachey_engine #(
             c_wdata <= c_n[64*own_q +: 64];
             i <= i + 1'b1; es <= E_COMMIT;
         end
+        // ---- next tick; at the end of a lane or the run, fold the last outputs first
         E_NEXT:
             if (tick + 1'b1 >= ticks || stop_req) begin
-                if (lane + 1'b1 >= lanes || stop_req) begin   // done: TICK counts the ticks of the last lane
-                    tick <= tick + 1'b1; running <= 1'b0; done_flag <= 1'b1; es <= E_IDLE;
-                end else begin tick <= 64'd0; lane <= lane + 1'b1; i <= nin; es <= E_INIT; end
-            end else begin tick <= tick + 1'b1; i <= 64'd0; es <= E_STIM; end
+                b_fold <= 1'b1; b_ft <= fold_t; b_pref <= 1'b0; fold_pend <= 1'b0; bk <= 64'd0; bs <= B_F0;
+                es <= E_DRAIN;
+            end else begin tick <= tick + 1'b1; es <= E_SYNC; end
+        E_DRAIN: if (b_idle) begin
+            if (lane + 1'b1 >= lanes || stop_req) begin   // done: TICK counts the ticks of the last lane
+                tick <= tick + 1'b1; running <= 1'b0; done_flag <= 1'b1; es <= E_IDLE;
+            end else begin tick <= 64'd0; lane <= lane + 1'b1; i <= nin; es <= E_INIT; end
+        end
         E_FAIL: begin running <= 1'b0; done_flag <= 1'b1; es <= E_IDLE; end
         default: es <= E_IDLE;
+        endcase
+        // ---- the background unit: fold the outputs of tick b_ft, then draw the stimulus of tick
+        // b_pt (each only if asked). Table reads are registered: an address set in one state is
+        // read at the end of the next.
+        if (!rst) case (bs)
+        B_IDLE: ;
+        B_F0: if (bk >= nout) begin bk <= 64'd0; bs <= b_pref ? B_P0 : B_IDLE; end
+              else begin b_xa <= bk[XA-1:0]; bs <= B_F1; end
+        B_F1: bs <= B_F2;
+        B_F2: begin h_a <= b_ov_q; h_b <= b_ft ^ lout_q; h_go <= 1'b1; bs <= B_F3; end
+        B_F3: if (h_done) begin checksum <= checksum + h_y; bk <= bk + 1'b1; bs <= B_F0; end
+        B_P0: if (bk >= nin) bs <= B_IDLE;
+              else begin b_xa <= bk[XA-1:0]; bs <= B_P1; end
+        B_P1: bs <= B_P2;
+        B_P2: begin h_a <= seed; h_b <= b_pt ^ lin_q; h_go <= 1'b1; bs <= B_P3; end
+        B_P3: if (h_done) begin d_n <= h_y; d_d <= b_incd_q; d_go <= 1'b1; bs <= B_P4; end
+        B_P4: if (d_done) begin
+            sb_we <= 1'b1; sb_wa <= bk[XA-1:0]; sb_wd <= b_inlo_q + d_r;
+            bk <= bk + 1'b1; bs <= B_P0;
+        end
+        default: bs <= B_IDLE;
         endcase
         if (host_we && region == 4'd0 && off[7:0] == 8'd16 && host_wdata[3]) stop_req <= 1'b1;
         // control registers (region 0)
