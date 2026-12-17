@@ -6,10 +6,14 @@
 //
 //   SYSCLK_P/N  200 MHz -> MMCM -> CLK_MHZ        CPU_RESET  push button, active high
 //   uart_rxd/txd  the board's USB-UART (CP2103)   LED[0] heartbeat [1] running [2] failed [3] UART
+//
+// The USB-UART carries both the prompt (a terminal: strachey term /dev/ttyUSB0) and the host link
+// (strachey run x.sti --device /dev/ttyUSB0).
 module strachey_ac701_top #(
     parameter NCORES = 4,
     parameter CLK_MHZ = 80,            // 1000 / CLK_MHZ must be a multiple of 0.125
-    parameter BAUD = 115200
+    parameter BAUD = 115200,
+    parameter FIRMWARE = "firmware.hex"  // the prompt (firmware/build/firmware.hex)
 ) (
     input  wire       SYSCLK_P,
     input  wire       SYSCLK_N,
@@ -40,6 +44,7 @@ module strachey_ac701_top #(
 
     wire busy, failed, activity;
     strachey_engine_system #(.NCORES(NCORES), .CLKS_PER_BIT(CLK_MHZ * 1000000 / BAUD),
+                             .MONITOR(1), .FIRMWARE(FIRMWARE), .RAM_WORDS(65536), .CLK_HZ(CLK_MHZ * 1000000),
                              .CA(11), .RA(11), .JA(11), .SA(11), .OA(10), .HA(10), .AA(8), .TA(8), .XA(8)) sys (
         .clk(clk), .rst(rst), .uart_rxd(uart_rxd), .uart_txd(uart_txd),
         .busy(busy), .failed(failed), .activity(activity));

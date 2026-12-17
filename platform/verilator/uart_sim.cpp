@@ -1,6 +1,7 @@
-// uart_sim -- the engine system (UART bridge + engine, rtl/strachey_engine_system.v) with its
-// serial pins on a pseudo-terminal. libstracheydev opens the pty exactly as it opens a board's
-// USB-UART, so the whole path (driver -> UART protocol -> bridge -> engine) runs in simulation.
+// uart_sim -- the engine system (rtl/strachey_engine_system.v: UART, host link, engine and the
+// monitor running the prompt) with its serial pins on a pseudo-terminal. libstracheydev, and a
+// person at a terminal, open the pty exactly as they open a board's USB-UART, so the whole path
+// runs in simulation.
 //
 // usage: uart_sim [--max-seconds S]     prints "PTY /dev/pts/N" when ready
 // The bit time is the RTL parameter CLKS_PER_BIT (small in simulation).
@@ -102,9 +103,12 @@ int main(int argc, char **argv) {
 
         bool quiet = to_fpga.empty() && tx_bit < 0 && rx_state < 0 && !top->busy;
         idle = quiet ? idle + 1 : 0;
-        if (idle > 20000) {                 // nothing happening: block on the pty
+        // Nothing on the line and the engine idle for a while: the monitor is probably waiting at
+        // its prompt, so wait for the pty up to 1 ms every 100k cycles rather than spinning. (It
+        // may also be computing without line traffic, e.g. a lattice: that costs it a few %.)
+        if (idle > 1000000 && idle % 100000 == 0) {
             struct pollfd p = {m, POLLIN, 0};
-            poll(&p, 1, 5);
+            if (poll(&p, 1, 1) > 0) idle = 0;
         }
     }
     close(keep);

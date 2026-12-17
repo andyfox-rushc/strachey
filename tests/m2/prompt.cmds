@@ -1,0 +1,52 @@
+# M2 acceptance: the FPGA-resident prompt. Run by tests/m2/run.sh in Verilator (the AC701's
+# configuration) and, with STRACHEY_DEVICE, on the board; the transcripts must be identical.
+info
+ls
+load traffic
+show
+step 3
+set car_ew true
+watch phase t
+step 12
+peek
+poke t 7
+step
+set car_ns maybe
+peek nothing
+run 150 2 3
+load counter
+set tick true
+step 12
+step 1000
+peek u3.d d0
+reset
+peek
+load nar
+stim on 1
+step 10
+code acc
+load mac_rns
+run 150 2 3
+!put build/rns_mac.sti rnsmac
+ls
+load rnsmac
+run 150 2 3
+rm rnsmac
+load ring
+run 2000
+# Hartmanis-Stearns at the prompt: the machine is read off the engine, minimised, and split
+load mod6
+machine
+lattice
+decompose m6split
+show
+stim off
+set inc true
+step 7
+load m6split
+run 1000 2 1
+rm m6split
+load traffic
+lattice
+regex ends (a|b)*abb over ab
+lattice

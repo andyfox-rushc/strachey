@@ -1,6 +1,11 @@
-# The Strachey engine: host bus and memory map (interface 0.1)
+# The Strachey engine: host bus and memory map (interface 0.2)
 
-The engine (`strachey_engine.v`) is a word-addressed bus slave: 26-bit address, 64-bit data, reads valid two cycles after the address. Platforms reach it through `rtl/link/strachey_uart_bridge.v` (`'W' a[4] d[8]`, `'R' a[4] → d[8]`, `'P' → 'p'`, little-endian). Simulation can also drive it directly (`platform/verilator/engine_sim.cpp`).
+The engine (`strachey_engine.v`) is a word-addressed bus slave: 26-bit address, 64-bit data, reads valid two cycles after the address. It has two masters, arbitrated by `rtl/link/strachey_bus_arb.v` (the host link has priority):
+
+- **The host link**, `rtl/link/strachey_uart_bridge.v`. Frames start with DLE (0x10): `DLE 'W' a[4] d[8]`, `DLE 'R' a[4] → d[8]`, `DLE 'P' → 'p'`, little-endian. Every other byte on the line is console input for the prompt, and the prompt's output shares the transmitter between frames.
+- **The monitor**, `rtl/soc/strachey_monitor.v`: a PicoRV32 (RV32IM) running `firmware/` (`strachey-mon`, the `strachey>` prompt). The engine appears at `0x2000_0000 + 8·word`. Write the low half and then the high half; reading the low half latches the high half. The monitor's devices are at `0x1000_0000`: console data and status, cycle counter, a count of host-link writes (so the prompt knows when the host has changed the engine), and the clock frequency.
+
+Simulation can also drive the engine directly (`platform/verilator/engine_sim.cpp`).
 
 The host loader, `Device::load` in `cpp/src/device.cpp`, writes these tables from a `.sti` image. **Load-time adaptation** happens here, as spec §6.4 requires. The loader reads the engine's core count and table sizes, places instances on cores, and lays out the tables. The image itself is never changed.
 
@@ -18,6 +23,8 @@ Address bits 25:22 select a region. The offset is bits 21:0.
 | 7 | OWN: the core that computes each register | state index |
 | 8 | OUTT: system output k | k; value `core[15:0] · slot[47:16]` |
 | 9 | INPUT: system input k | `2·k` → lo, `2·k+1` → card |
+| 10 | STATE: the state vector | state index; a read returns a shadow copy, a write goes to every core's copy |
+| 11 | OUTV: the system outputs of the last tick run | k |
 
 **State vector.** Indices `0 … nin−1` are the system inputs, which the controller draws every tick. After them come each instance's registers, starting at its `sbase`. Every core holds a copy. At each tick barrier, the controller broadcasts each register's next value from its owner core into all the copies.
 
@@ -33,15 +40,19 @@ Jobs appear in increasing instance order, so a core's first failure is its lowes
 
 | # | name | |
 |---|---|---|
-| 0 | MAGIC | `0x5354524500000001` ("STRE", interface 0.1) |
+| 0 | MAGIC | `0x5354524500000002` ("STRE", interface 0.2) |
 | 1 | NCORES | |
 | 2 | WIDTHS | table address bits: `TA · JA<<8 · SA<<16 · OA<<24 · HA<<32 · AA<<40 · XA<<48` |
 | 3 | WIDTHS2 | `CA · RA<<8` |
 | 8–13 | TICKS, LANES, SEED, NSTATE, NIN, NOUT | written by the host before a run |
-| 16 | CTRL | write 1: start |
+| 16 | CTRL | bit 0 start (from the initial state, tick 0); bit 1 continue (from the current state and TICK, LANE); bit 2 hold the inputs (no stimulus: the inputs are what STATE holds); bit 3 stop at the next tick boundary |
 | 17 | STATUS | bit 0 running, bit 1 done, bit 2 failed |
-| 18 | CHECKSUM | the golden checksum (spec §4.4) |
+| 18 | CHECKSUM | the golden checksum (spec §4.4); writable, so a continued run extends it |
 | 19–22 | FAIL_TICK, FAIL_LANE, FAIL_INFO, FAIL_VALUE | FAIL_INFO = `inst[15:0] · idx[31:16] · narrow[32]` |
 | 23 | CYCLES | clock cycles of the last run |
 | 24 | REDUCTIONS | cumulative primitive reductions, summed over cores |
-| 25, 26 | TICK, LANE | progress |
+| 25, 26 | TICK, LANE | progress; writable. When a run ends, TICK is the number of ticks done in the last lane |
+
+**Stepping.** The prompt's `step`, `set`, `peek` and `poke` are built from these: poke STATE, then CTRL = continue (+ hold) with TICKS = 1, then read STATE and OUTV. `machine` uses the same step to evaluate a design's transition function from every reachable state and input.
+
+Interface 0.1 (M1) had no regions 10 and 11, CTRL was start only, and frames had no DLE prefix.

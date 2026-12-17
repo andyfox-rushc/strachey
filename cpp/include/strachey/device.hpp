@@ -27,7 +27,8 @@ public:
 };
 
 // A serial line: the board's USB-UART (e.g. /dev/ttyUSB0) or the simulator's pseudo-terminal.
-// Protocol (rtl/link/strachey_uart_bridge.v): 'W' a[4] d[8]; 'R' a[4] -> d[8]; 'P' -> 'p'.
+// Protocol 0.2 (rtl/link/strachey_uart_bridge.v), DLE = 0x10: DLE 'W' a[4] d[8];
+// DLE 'R' a[4] -> d[8]; DLE 'P' -> 'p'. Bytes outside frames belong to the prompt's console.
 std::unique_ptr<Transport> open_serial(const std::string& path, unsigned baud = 115200);
 
 struct EngineInfo {

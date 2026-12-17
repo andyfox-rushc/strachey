@@ -1,0 +1,12 @@
+-- A counter mod 6 with an enable. Its substitution-property partitions include "mod 2" and
+-- "mod 3", which meet in 0: Hartmanis and Stearns' classic parallel decomposition, found and
+-- checked at the prompt (decompose).
+proc cnt(inc: Bool) -> (q: Int[0..5]) {
+  reg c: Int[0..5] = 0
+  next c = if inc then (if c == 5 then 0 else narrow<Int[0..5]>(c + 1)) else c
+  q = c
+}
+system mod6(inc: Bool) -> (q: Int[0..5]) {
+  inst u = cnt(inc)
+  q = u.q
+}

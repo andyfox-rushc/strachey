@@ -5,6 +5,9 @@
 //   strachey run      x.sti [options]         reduce on the host, print the checksum
 //   strachey run      x.sti --device PATH     run on an engine (board USB-UART or simulator pty)
 //   strachey repl                             interactive prompt (load, target, run, status, ...)
+//   strachey term     PATH                    a terminal for the FPGA-resident prompt
+//   strachey put      x.sti --device PATH     send an image into the FPGA's image store
+//   strachey script   cmds --device PATH      run prompt commands on the FPGA, print the transcript
 //   strachey decompose x.sg --inst u --by 7,11,13 -o y.sg
 //                                             parallel decomposition by congruences (spec §5)
 //   strachey sg       x.sg                    parse and re-print SG
@@ -35,7 +38,10 @@ int usage() {
                  "       strachey decompose x.sg --inst U --by D1,D2,... [-o y.sg]\n"
                  "       strachey run x.sti [--ticks N] [--lanes N] [--seed N] [--threads N|auto] [--check] [--trace N]\n"
                  "       strachey run x.sti --device PATH [--baud B] [--ticks N] [--lanes N] [--seed N]\n"
-                 "       strachey repl\n");
+                 "       strachey repl\n"
+                 "       strachey term PATH [--baud B]\n"
+                 "       strachey put x.sti --device PATH [--name N] [--baud B]\n"
+                 "       strachey script FILE --device PATH [--baud B]\n");
     return 2;
 }
 
@@ -50,11 +56,20 @@ Image load(const std::string& path) {
 
 }  // namespace
 
-int repl();   // repl.cpp
+int repl();                              // repl.cpp
+int prompt_tool(int argc, char** argv);  // term.cpp: term, put, script
 
 int main(int argc, char** argv) {
     if (argc == 2 && !std::strcmp(argv[1], "repl")) return repl();
     if (argc < 3) return usage();
+    if (!std::strcmp(argv[1], "term") || !std::strcmp(argv[1], "put") || !std::strcmp(argv[1], "script")) {
+        try {
+            return prompt_tool(argc, argv);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "strachey %s: %s\n", argv[1], e.what());
+            return 1;
+        }
+    }
     std::string cmd = argv[1], file = argv[2];
     try {
         if (cmd == "compile") {

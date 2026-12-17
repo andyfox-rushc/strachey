@@ -15,13 +15,14 @@ The language is named after Christopher Strachey (1916–1975).
 | `spec/strachey-core.md` | the core definition: FCore, its synchronous meaning, partitions and the decomposition theorem, the portable image format `.sti` |
 | `formal/` | Lean 4: Theorem 7 (parallel decomposition), the `Mod[1001]` → 7/11/13 instance, FCore images and their tick semantics (`Strachey/Sti.lean`, `Image.lean`), and the executable **Lean oracle** (`lake exe strachey-oracle x.sti`) |
 | `cpp/` | the C++ host: `.sti` encoder and decoder, the graph reducer, `decompose`, `libstracheydev` (loads and runs images on an engine) and the prompt (`strachey repl`) |
-| `rtl/` | the **parallel graph-reduction engine** (`rtl/engine/`, register map in `engine_map.md`), the UART host link (`rtl/link/`) and the vendor-independent unit `strachey_engine_system.v` |
+| `rtl/` | the **parallel graph-reduction engine** (`rtl/engine/`, register map in `engine_map.md`), the UART and host link (`rtl/link/`), the monitor SoC (`rtl/soc/`, a vendored PicoRV32) and the vendor-independent unit `strachey_engine_system.v` |
+| `firmware/` | `strachey-mon`, the **FPGA-resident prompt** (`strachey>`): loads, steps, pokes and runs `.sti` images on the engine; builds minimal machines from regular expressions; reads a design's machine off the engine and finds its Hartmanis–Stearns lattice and parallel decomposition |
 | `platform/` | thin per-FPGA layers: `verilator` (simulation, 1/2/4 cores and the UART path), `ac701` (AMD Artix-7, Vivado), `gowin` (Yosys synthesis and gate-level simulation) |
 | `examples/` | M1 designs (`mac.strachey`: the `Mod[1001]` multiply–accumulate that `decompose` splits into 7/11/13 lanes) |
-| `tests/` | conformance: `check_axioms.sh`; `m1/run.sh` (host tools, `decompose`); `m1/executors.sh` (one `.sti` on every executor) |
+| `tests/` | conformance: `check_axioms.sh`; `m1/run.sh` (host tools, `decompose`); `m1/executors.sh` (one `.sti` on every executor); `m2/run.sh` (a scripted prompt transcript, in Verilator or on a board) |
 | `strachey-0.1/` | the first prototype, Strachey 0.1 (originally written under the working name *Weft*): typed language, model checker, C host runtime, 16-PE AC701 overlay. See `strachey-0.1/README.md`; run `make test` there. |
 
-`make check` builds the proofs and verifies they use only Lean's standard axioms, runs the prototype's tests, builds the C++ host, the Lean oracle and the Verilator engines, and runs the M1 acceptance tests. It needs Lean 4 via [elan](https://github.com/leanprover/elan), Verilator and Python 3. `make gowin` and `make ac701` run the slower vendor builds.
+`make check` builds the proofs and verifies they use only Lean's standard axioms, runs the prototype's tests, builds the C++ host, the Lean oracle and the Verilator engines, and runs the M1 acceptance tests. It also runs the M2 prompt transcript. It needs Lean 4 via [elan](https://github.com/leanprover/elan), Verilator, Python 3 and a RISC-V GCC (`riscv64-unknown-elf-gcc`). `make gowin` and `make ac701` run the slower vendor builds.
 
 The M1 flow, on the decomposition example:
 
@@ -36,3 +37,33 @@ cpp/build/strachey run /tmp/mac_rns.sti --device /dev/ttyUSB0 --ticks 1000  # a 
 ```
 
 All of them print the same checksum, which is also the checksum of the undecomposed `/tmp/mac.sg`.
+
+## The prompt on the FPGA (M2)
+
+The AC701 bitstream includes a small RISC-V monitor, so the board can be used on its own over its USB-UART. `make -C platform/ac701 program` loads the bitstream; then:
+
+```
+cpp/build/strachey term /dev/ttyUSB0          # Ctrl-] for the menu (send a file, quit)
+```
+
+```
+strachey> load mod6
+strachey> lattice
+machine of mod6: 6 reachable states x 2 input combinations, evaluated on the engine in 0.94 ms
+  minimal: 6 states (the Myhill-Nerode classes of its input/output behaviour)
+SP partitions (Hartmanis-Stearns), besides 0 and 1: 2
+  p0   2 blocks  {q0 q2 q4}{q1 q3 q5}
+  p1   3 blocks  {q0 q3}{q1 q4}{q2 q5}
+  p0 . p1 = 0: a parallel decomposition into machines of 2 and 3 states
+strachey> decompose m6split
+  ...
+m6split: system mod6_hs, 3 processes, 1 input, 1 output, 2 registers
+  checked and placed on 4 cores in 513 us: [o] [c2] [c1] []
+golden run, 1000 ticks x 2 lanes, seed 1:
+  mod6       checksum b673b8a3f4603fc6
+  m6split    checksum b673b8a3f4603fc6
+  identical
+strachey> regex ends (a|b)*abb over ab
+```
+
+Type `help` for all the commands. `strachey put FILE --device /dev/ttyUSB0` sends an image compiled on the host, and `strachey script FILE --device ...` replays a script. Without a board, `platform/verilator/build/uart_sim` prints a pty that the same tools can open, and `tests/m2/run.sh` uses it.

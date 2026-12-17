@@ -10,6 +10,11 @@
 //      sm64(v ^ sm64(tick ^ sm64(k ^ sm64(lane ^ 0x5157)))).
 // This is bit-exact with strachey-0.1/strachey/ref.py and cpp/src/reduce.cpp.
 //
+// Interface 0.2 adds interactive control for the prompt: a run can continue from the current
+// state (tick numbering and checksum carry on), inputs can be held at host-written values instead
+// of drawn, and the state vector (region 10) and the last tick's outputs (region 11) can be read
+// and written by name.
+//
 // The host sees a word-addressed bus (26-bit address, 64-bit data); see engine_map.md.
 // The image is placed by the host loader (cpp/src/device.cpp), which is where load-time
 // adaptation happens: the same .sti runs on any NCORES.
@@ -37,6 +42,8 @@ module strachey_engine #(
     reg [63:0] checksum, tick, lane, cycles;
     reg [63:0] f_tick, f_lane, f_info, f_value;
     reg        running, done_flag;
+    reg        hold;                     // inputs are held at their current values (no stimulus)
+    reg        stop_req;                 // stop at the next tick boundary
     assign busy = running;
 
     // controller memories
@@ -45,6 +52,8 @@ module strachey_engine #(
     reg [63:0]   outt_m [0:(1<<XA)-1];   // system output k: [15:0] owner core, [47:16] slot
     reg [63:0]   inlo_m [0:(1<<XA)-1];   // system input k: lo
     reg [63:0]   incd_m [0:(1<<XA)-1];   //                 card = hi - lo + 1
+    reg [63:0]   shadow_m [0:(1<<SA)-1]; // a readable copy of the state vector (region 10)
+    reg [63:0]   outv_m [0:(1<<XA)-1];   // system output values of the last tick (region 11)
 
     wire [3:0]  region = host_addr[25:22];
     wire [21:0] off    = host_addr[21:0];
@@ -94,6 +103,15 @@ module strachey_engine #(
     reg          d_go;  reg [63:0] d_n, d_d;  wire d_done;  wire [127:0] d_q;  wire [63:0] d_r;
     strachey_div sdiv (.clk(clk), .rst(rst), .start(d_go), .n({64'd0, d_n}), .d(d_d), .done(d_done), .q(d_q), .r(d_r));
 
+    // ------------------------------------------------------------ readable state and outputs
+    // Every state write is a broadcast through the cores' write port (c_wsel 7), so the shadow
+    // copy simply mirrors those writes.
+    reg ov_we; reg [63:0] ov_d;
+    always @(posedge clk) begin
+        if (c_we && c_wsel == 3'd7) shadow_m[c_waddr[SA-1:0]] <= c_wdata;
+        if (ov_we) outv_m[i[XA-1:0]] <= ov_d;
+    end
+
     // ------------------------------------------------------------ controller
     localparam [4:0] E_IDLE = 0, E_INIT = 1, E_INIT1 = 2, E_STIM = 3, E_STIM1 = 4, E_STIM2 = 5,
                      E_STIM3 = 6, E_STIM4 = 7, E_GO = 8, E_RUN = 9, E_COMMIT = 10, E_COMMIT1 = 11,
@@ -120,14 +138,14 @@ module strachey_engine #(
     wire any_fail = |c_failed;
 
     // host writes into the cores' memories, when the controller does not need the port
-    wire host_core_w = host_we && region >= 4'd1 && region <= 4'd5;
+    wire host_core_w = host_we && ((region >= 4'd1 && region <= 4'd5) || region == 4'd10);
 
     always @(posedge clk) begin
         go <= 1'b0; h_go <= 1'b0; d_go <= 1'b0;
-        c_we <= 1'b0;
+        c_we <= 1'b0; ov_we <= 1'b0;
         if (host_core_w && !running) begin
             c_we <= 1'b1;
-            c_wsel <= (region == 4'd5) ? 3'd6 : region[2:0];
+            c_wsel <= (region == 4'd5) ? 3'd6 : (region == 4'd10) ? 3'd7 : region[2:0];
             c_waddr <= off[15:0];
             c_wdata <= host_wdata;
             c_wmask <= (region == 4'd5) ? ({{(NCORES-1){1'b0}}, 1'b1} << off[21:16]) : {NCORES{1'b1}};
@@ -139,13 +157,19 @@ module strachey_engine #(
         end
         if (running) cycles <= cycles + 1'b1;
         if (rst) begin
-            es <= E_IDLE; running <= 1'b0; done_flag <= 1'b0; failed <= 1'b0;
+            es <= E_IDLE; running <= 1'b0; done_flag <= 1'b0; failed <= 1'b0; hold <= 1'b0; stop_req <= 1'b0;
+            tick <= 64'd0; lane <= 64'd0; checksum <= 64'd0;
         end else case (es)
         E_IDLE:
-            if (host_we && region == 4'd0 && off[7:0] == 8'd16 && host_wdata[0]) begin
-                running <= 1'b1; done_flag <= 1'b0; failed <= 1'b0;
-                tick <= 64'd0; lane <= 64'd0; checksum <= 64'd0; cycles <= 64'd0;
-                i <= nin; es <= E_INIT;
+            if (host_we && region == 4'd0 && off[7:0] == 8'd16 && host_wdata[1:0] != 2'd0) begin
+                running <= 1'b1; done_flag <= 1'b0; failed <= 1'b0; cycles <= 64'd0;
+                hold <= host_wdata[2]; stop_req <= 1'b0;
+                if (host_wdata[0]) begin         // start: initial state, tick 0, lane 0
+                    tick <= 64'd0; lane <= 64'd0; checksum <= 64'd0;
+                    i <= nin; es <= E_INIT;
+                end else begin                   // continue from the current state and tick
+                    i <= 64'd0; es <= E_STIM;
+                end
             end
         E_WAIT: es <= eret;
         // ---- state := initial values (registers only; inputs are drawn each tick)
@@ -156,7 +180,7 @@ module strachey_engine #(
             i <= i + 1'b1; es <= E_INIT;
         end
         // ---- stimulus for input i
-        E_STIM: if (i == nin) es <= E_GO;
+        E_STIM: if (i == nin || hold) es <= E_GO;
                 else begin m_xa <= i[XA-1:0]; h_a <= i; h_b <= lane; h_go <= 1'b1; es <= E_STIM1; end
         E_STIM1: if (h_done) begin h_a <= seed; h_b <= tick ^ h_y; h_go <= 1'b1; es <= E_STIM2; end
         E_STIM2: if (h_done) begin d_n <= h_y; d_d <= incd_q; d_go <= 1'b1; es <= E_STIM3; end
@@ -183,6 +207,7 @@ module strachey_engine #(
         E_OUT1: if (h_done) begin tmp <= h_y; o_ra <= outt_q[16 +: OA]; eret <= E_OUT2; es <= E_WAIT; end
         E_OUT2: begin
             h_a <= c_o[64*outt_q[CB-1:0] +: 64]; h_b <= tick ^ tmp; h_go <= 1'b1; es <= E_OUT3;
+            ov_we <= 1'b1; ov_d <= c_o[64*outt_q[CB-1:0] +: 64];
         end
         E_OUT3: if (h_done) begin checksum <= checksum + h_y; i <= i + 1'b1; es <= E_OUT; end
         // ---- commit: broadcast each register's next value from its owner
@@ -194,14 +219,15 @@ module strachey_engine #(
             i <= i + 1'b1; es <= E_COMMIT;
         end
         E_NEXT:
-            if (tick + 1'b1 == ticks) begin
-                tick <= 64'd0;
-                if (lane + 1'b1 == lanes) begin running <= 1'b0; done_flag <= 1'b1; es <= E_IDLE; end
-                else begin lane <= lane + 1'b1; i <= nin; es <= E_INIT; end
+            if (tick + 1'b1 >= ticks || stop_req) begin
+                if (lane + 1'b1 >= lanes || stop_req) begin   // done: TICK counts the ticks of the last lane
+                    tick <= tick + 1'b1; running <= 1'b0; done_flag <= 1'b1; es <= E_IDLE;
+                end else begin tick <= 64'd0; lane <= lane + 1'b1; i <= nin; es <= E_INIT; end
             end else begin tick <= tick + 1'b1; i <= 64'd0; es <= E_STIM; end
         E_FAIL: begin running <= 1'b0; done_flag <= 1'b1; es <= E_IDLE; end
         default: es <= E_IDLE;
         endcase
+        if (host_we && region == 4'd0 && off[7:0] == 8'd16 && host_wdata[3]) stop_req <= 1'b1;
         // control registers (region 0)
         if (host_we && region == 4'd0 && !running) case (off[7:0])
             8'd8:  ticks  <= host_wdata;
@@ -210,6 +236,9 @@ module strachey_engine #(
             8'd11: nstate <= host_wdata;
             8'd12: nin    <= host_wdata;
             8'd13: nout   <= host_wdata;
+            8'd18: checksum <= host_wdata;
+            8'd25: tick   <= host_wdata;
+            8'd26: lane   <= host_wdata;
             default: ;
         endcase
     end
@@ -248,6 +277,11 @@ module strachey_engine #(
             default: rd = 64'd0;
         endcase
     end
-    reg [63:0] rd1;
-    always @(posedge clk) begin rd1 <= rd; host_rdata <= rd1; end
+    reg [63:0] rd1, sh_q, ov_q;
+    reg [3:0]  region1;
+    always @(posedge clk) begin
+        rd1 <= rd; region1 <= region;
+        sh_q <= shadow_m[off[SA-1:0]]; ov_q <= outv_m[off[XA-1:0]];
+        host_rdata <= region1 == 4'd10 ? sh_q : region1 == 4'd11 ? ov_q : rd1;
+    end
 endmodule

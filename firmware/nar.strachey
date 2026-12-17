@@ -1,0 +1,11 @@
+-- An accumulator whose narrow obligation fails: x + a leaves Int[0..20] (first at tick 5 of
+-- the golden stimulus with seed 1). The prompt reports it with the instance and the value.
+proc acc(a: Int[0..7]) -> (s: Int[0..20]) {
+  reg x: Int[0..20] = 0
+  next x = narrow<Int[0..20]>(x + a)
+  s = x
+}
+system top(a: Int[0..7]) -> (s: Int[0..20]) {
+  inst u = acc(a)
+  s = u.s
+}

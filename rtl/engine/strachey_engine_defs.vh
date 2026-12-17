@@ -38,4 +38,4 @@
 `define P_MUX    5'd25
 
 // engine identity, read at control register 0: "STRE", engine interface 0.1
-`define ENGINE_MAGIC 64'h5354524500000001
+`define ENGINE_MAGIC 64'h5354524500000002   // "STRE", engine interface 0.2

@@ -24,7 +24,7 @@ constexpr u32 kCtrl = 16, kStatus = 17, kChecksum = 18, kFailTick = 19, kFailLan
               kFailValue = 22, kCycles = 23, kReductions = 24;
 constexpr u32 kCode = region(1), kRoot = region(2), kTdesc = region(3), kType = region(4), kJob = region(5),
               kInit = region(6), kOwn = region(7), kOutt = region(8), kInput = region(9);
-constexpr u64 kMagicValue = 0x5354524500000001ull;   // "STRE", engine interface 0.1
+constexpr u64 kMagicValue = 0x5354524500000002ull;   // "STRE", engine interface 0.2
 }  // namespace reg
 
 // ------------------------------------------------------------------ serial transport
@@ -32,6 +32,7 @@ constexpr u64 kMagicValue = 0x5354524500000001ull;   // "STRE", engine interface
 namespace {
 
 class Serial : public Transport {
+    static constexpr u8 kDle = 0x10;   // frames the host link's commands; other bytes are console
 public:
     Serial(const std::string& path, unsigned baud) : path_(path) {
         fd_ = ::open(path.c_str(), O_RDWR | O_NOCTTY);
@@ -52,12 +53,14 @@ public:
     ~Serial() override { if (fd_ >= 0) ::close(fd_); }
 
     void write(u32 addr, u64 data) override {
+        buf_.push_back(kDle);
         buf_.push_back('W');
         put(addr, 4);
         put(data, 8);
         if (buf_.size() > 4096) flush();
     }
     u64 read(u32 addr) override {
+        buf_.push_back(kDle);
         buf_.push_back('R');
         put(addr, 4);
         flush();
@@ -96,13 +99,16 @@ private:
             if (k > 0) got += static_cast<std::size_t>(k);
         }
     }
-    void sync() {   // a few pings, then drain, then one ping that must be answered
+    // A few pings, then drain (console output from the prompt, stale replies), then one ping
+    // that must be answered. A stray byte left over is at worst one console character.
+    void sync() {
         u8 junk[256];
-        for (int i = 0; i < 4; ++i) buf_.push_back('P');
+        for (int i = 0; i < 4; ++i) { buf_.push_back(kDle); buf_.push_back('P'); }
         flush();
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         pollfd p{fd_, POLLIN, 0};
         while (::poll(&p, 1, 20) > 0 && ::read(fd_, junk, sizeof junk) > 0) {}
+        buf_.push_back(kDle);
         buf_.push_back('P');
         flush();
         u8 c = 0;

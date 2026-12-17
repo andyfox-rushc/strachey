@@ -16,8 +16,9 @@ $(BUILD)/libstrachey.a: $(LIB_OBJ)
 $(BUILD)/%.o: src/%.cpp $(wildcard include/strachey/*.hpp) | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/strachey: tools/strachey.cpp tools/repl.cpp $(BUILD)/libstrachey.a
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) tools/strachey.cpp tools/repl.cpp $(BUILD)/libstrachey.a -o $@ $(LDLIBS)
+TOOLS := tools/strachey.cpp tools/repl.cpp tools/term.cpp
+$(BUILD)/strachey: $(TOOLS) $(BUILD)/libstrachey.a
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TOOLS) $(BUILD)/libstrachey.a -o $@ $(LDLIBS)
 
 $(BUILD):
 	mkdir -p $@

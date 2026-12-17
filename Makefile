@@ -8,12 +8,15 @@ SHELL := /bin/bash
 #                   every executor: host, Lean oracle, engine RTL at 1/2/4 cores, UART path
 #                   (tests/m1/executors.sh; also the Gowin netlist once `make gowin` has built it,
 #                   and a board if STRACHEY_DEVICE=/dev/ttyUSB0 is set)
+#   make m2         the FPGA prompt: firmware (riscv64-unknown-elf-gcc), then a scripted terminal
+#                   transcript through the Verilator model of the AC701 system (tests/m2/run.sh;
+#                   on a board too if STRACHEY_DEVICE is set)
 #   make gowin      second vendor: Yosys synth_gowin and the gate-level netlist simulation (slow)
 #   make ac701      the AC701 bitstream (Vivado on Windows); then `make -C platform/ac701 program`
 
 LAKE ?= $(HOME)/.elan/bin/lake
 
-check: formal proto m1
+check: formal proto m1 m2
 
 formal:
 	cd formal && $(LAKE) build 2>&1 | grep -E 'error|warning|Build completed'; test $${PIPESTATUS[0]} -eq 0
@@ -36,10 +39,15 @@ m1: cpp oracle verilator
 	tests/m1/run.sh
 	tests/m1/executors.sh
 
+m2: cpp
+	$(MAKE) -s -C firmware
+	$(MAKE) -s -C platform/verilator build/uart_sim
+	tests/m2/run.sh
+
 gowin: cpp
 	$(MAKE) -s -C platform/gowin
 
 ac701:
 	$(MAKE) -C platform/ac701 bit
 
-.PHONY: check formal proto cpp oracle verilator m1 gowin ac701
+.PHONY: check formal proto cpp oracle verilator m1 m2 gowin ac701
