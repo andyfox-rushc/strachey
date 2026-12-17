@@ -3,6 +3,8 @@
 //   strachey compile  x.sg  -o x.sti          SG -> portable image
 //   strachey dump     x.sti                   canonical text form of an image
 //   strachey run      x.sti [options]         reduce on the host, print the checksum
+//   strachey run      x.sti --device PATH     run on an engine (board USB-UART or simulator pty)
+//   strachey repl                             interactive prompt (load, target, run, status, ...)
 //   strachey decompose x.sg --inst u --by 7,11,13 -o y.sg
 //                                             parallel decomposition by congruences (spec §5)
 //   strachey sg       x.sg                    parse and re-print SG
@@ -17,6 +19,7 @@
 #include <thread>
 
 #include "strachey/decompose.hpp"
+#include "strachey/device.hpp"
 #include "strachey/image.hpp"
 #include "strachey/reduce.hpp"
 #include "strachey/sg.hpp"
@@ -30,7 +33,9 @@ int usage() {
                  "usage: strachey compile x.sg -o x.sti\n"
                  "       strachey dump x.sti\n"
                  "       strachey decompose x.sg --inst U --by D1,D2,... [-o y.sg]\n"
-                 "       strachey run x.sti [--ticks N] [--lanes N] [--seed N] [--threads N|auto] [--check] [--trace N]\n");
+                 "       strachey run x.sti [--ticks N] [--lanes N] [--seed N] [--threads N|auto] [--check] [--trace N]\n"
+                 "       strachey run x.sti --device PATH [--baud B] [--ticks N] [--lanes N] [--seed N]\n"
+                 "       strachey repl\n");
     return 2;
 }
 
@@ -45,7 +50,10 @@ Image load(const std::string& path) {
 
 }  // namespace
 
+int repl();   // repl.cpp
+
 int main(int argc, char** argv) {
+    if (argc == 2 && !std::strcmp(argv[1], "repl")) return repl();
     if (argc < 3) return usage();
     std::string cmd = argv[1], file = argv[2];
     try {
@@ -62,6 +70,8 @@ int main(int argc, char** argv) {
             std::cout << dump(load(file));
         } else if (cmd == "run") {
             RunOptions o;
+            std::string device;
+            unsigned baud = 115200;
             for (int i = 3; i < argc; ++i) {
                 std::string a = argv[i];
                 auto num = [&]() -> u64 {
@@ -73,12 +83,31 @@ int main(int argc, char** argv) {
                 else if (a == "--seed") o.seed = num();
                 else if (a == "--trace") o.trace = num();
                 else if (a == "--check") o.check_types = true;
+                else if (a == "--device" && i + 1 < argc) device = argv[++i];
+                else if (a == "--baud") baud = static_cast<unsigned>(num());
                 else if (a == "--threads") {
                     if (i + 1 < argc && !std::strcmp(argv[i + 1], "auto")) { ++i; o.threads = std::thread::hardware_concurrency(); }
                     else o.threads = static_cast<unsigned>(num());
                 } else return usage();
             }
             Image im = load(file);
+            if (!device.empty()) {
+                auto t = open_serial(device, baud);
+                Device dev(*t);
+                dev.load(im);
+                DeviceRun r = dev.run(o);
+                if (r.failed) {
+                    std::printf("FAILED at tick %llu lane %llu: %s\n", (unsigned long long)r.fail_tick,
+                                (unsigned long long)r.fail_lane, r.failure.c_str());
+                    return 1;
+                }
+                std::printf("checksum %016llx  ticks=%llu lanes=%llu seed=%llu  device=%s cores=%llu  "
+                            "reductions=%llu  cycles=%llu  %.3fs\n",
+                            (unsigned long long)r.checksum, (unsigned long long)o.ticks, (unsigned long long)o.lanes,
+                            (unsigned long long)o.seed, device.c_str(), (unsigned long long)dev.info().ncores,
+                            (unsigned long long)r.reductions, (unsigned long long)r.cycles, r.seconds);
+                return 0;
+            }
             RunResult r = run(im, o);
             std::cout << r.trace;
             if (r.failed) {

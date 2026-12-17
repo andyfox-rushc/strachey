@@ -1,10 +1,15 @@
 SHELL := /bin/bash
 # Strachey: top-level build and conformance checks.
-#   make check   everything below
-#   make formal  Lean proofs, and a check that they use no axioms beyond Lean's standard three
-#   make proto   the Strachey 0.1 prototype's test suite
-#   make cpp     the C++ host (libstrachey, strachey)
-#   make m1      the M1 host acceptance tests (needs proto's front end and cpp)
+#   make check      everything below except the slow vendor builds
+#   make formal     Lean proofs, and a check that they use no axioms beyond Lean's standard three
+#   make proto      the Strachey 0.1 prototype's test suite
+#   make cpp        the C++ host (libstrachey, libstracheydev, the strachey tool)
+#   make m1         M1 acceptance: host tools and decompose (tests/m1/run.sh), then one .sti on
+#                   every executor: host, Lean oracle, engine RTL at 1/2/4 cores, UART path
+#                   (tests/m1/executors.sh; also the Gowin netlist once `make gowin` has built it,
+#                   and a board if STRACHEY_DEVICE=/dev/ttyUSB0 is set)
+#   make gowin      second vendor: Yosys synth_gowin and the gate-level netlist simulation (slow)
+#   make ac701      the AC701 bitstream (Vivado on Windows); then `make -C platform/ac701 program`
 
 LAKE ?= $(HOME)/.elan/bin/lake
 
@@ -21,7 +26,20 @@ proto:
 cpp:
 	$(MAKE) -s -C cpp
 
-m1: cpp
-	tests/m1/run.sh
+oracle:
+	cd formal && $(LAKE) build strachey-oracle 2>&1 | grep -E 'error|warning'; test $${PIPESTATUS[0]} -eq 0
 
-.PHONY: check formal proto cpp m1
+verilator: cpp
+	$(MAKE) -s -C platform/verilator
+
+m1: cpp oracle verilator
+	tests/m1/run.sh
+	tests/m1/executors.sh
+
+gowin: cpp
+	$(MAKE) -s -C platform/gowin
+
+ac701:
+	$(MAKE) -C platform/ac701 bit
+
+.PHONY: check formal proto cpp oracle verilator m1 gowin ac701

@@ -2,3 +2,5 @@ module
 
 public import Strachey.Machine
 public import Strachey.Crt
+public import Strachey.Sti
+public import Strachey.Image

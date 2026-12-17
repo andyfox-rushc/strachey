@@ -19,3 +19,6 @@ formal/.lake/
 *.o
 *.a
 *.vcd
+platform/*/build/
+platform/*/out/
+platform/*/vbuild/

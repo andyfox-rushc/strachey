@@ -1,0 +1,59 @@
+// libstracheydev: run a portable image on a Strachey engine (an FPGA, or the RTL in simulation).
+//
+// The engine is a word-addressed bus (rtl/engine/engine_map.md). The Device loader is where
+// load-time adaptation happens (spec §6.4): it reads the engine's core count and memory sizes,
+// places instances on cores, and translates the image into the engine's tables. The image
+// itself is never changed, so one .sti runs on any engine. An image that does not fit is
+// refused with a message, never truncated.
+#pragma once
+
+#include <memory>
+#include <string>
+
+#include "strachey/image.hpp"
+#include "strachey/reduce.hpp"
+
+namespace strachey {
+
+// How the host reaches the engine's bus. Writes may be buffered until flush() or a read.
+class Transport {
+public:
+    virtual ~Transport() = default;
+    virtual void write(u32 addr, u64 data) = 0;
+    virtual u64 read(u32 addr) = 0;
+    virtual void flush() {}
+    virtual void idle() {}            // called while polling a running engine
+    virtual std::string name() const = 0;
+};
+
+// A serial line: the board's USB-UART (e.g. /dev/ttyUSB0) or the simulator's pseudo-terminal.
+// Protocol (rtl/link/strachey_uart_bridge.v): 'W' a[4] d[8]; 'R' a[4] -> d[8]; 'P' -> 'p'.
+std::unique_ptr<Transport> open_serial(const std::string& path, unsigned baud = 115200);
+
+struct EngineInfo {
+    u64 magic = 0, ncores = 0;
+    unsigned code_bits = 0, root_bits = 0, type_bits = 0, job_bits = 0, state_bits = 0, out_bits = 0,
+             heap_bits = 0, arg_bits = 0, io_bits = 0;
+};
+
+struct DeviceRun : RunResult {
+    u64 cycles = 0;     // engine clock cycles for the run
+};
+
+class Device {
+public:
+    explicit Device(Transport& t);
+    const EngineInfo& info() const { return info_; }
+    void load(const Image& im);             // throws Error if the image does not fit
+    DeviceRun run(const RunOptions& opt);   // opt.threads is ignored: the engine has its cores
+    std::string placement() const { return placement_; }
+
+private:
+    Transport& t_;
+    EngineInfo info_;
+    const Image* im_ = nullptr;
+    u64 nstate_ = 0;
+    std::string placement_;
+};
+
+}  // namespace strachey

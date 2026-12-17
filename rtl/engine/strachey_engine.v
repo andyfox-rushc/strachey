@@ -1,0 +1,253 @@
+// strachey_engine -- the Strachey parallel graph-reduction engine (M1).
+//
+// NCORES reduction cores (strachey_core) and a controller that runs the synchronous
+// schedule of spec §4: per tick
+//   1. stimulus: each system input k gets lo + sm64(seed ^ sm64(tick ^ sm64(k ^ sm64(lane)))) % card,
+//      written into every core's state copy;
+//   2. all cores reduce their instances' step templates in parallel (Theorem 4);
+//   3. at the barrier, every register's next value is broadcast from its owner core into every
+//      state copy, and each system output is folded into the checksum,
+//      sm64(v ^ sm64(tick ^ sm64(k ^ sm64(lane ^ 0x5157)))).
+// This is bit-exact with strachey-0.1/strachey/ref.py and cpp/src/reduce.cpp.
+//
+// The host sees a word-addressed bus (26-bit address, 64-bit data); see engine_map.md.
+// The image is placed by the host loader (cpp/src/device.cpp), which is where load-time
+// adaptation happens: the same .sti runs on any NCORES.
+`include "strachey_engine_defs.vh"
+module strachey_engine #(
+    parameter NCORES = 2,
+    parameter CA = 12, parameter RA = 12, parameter TA = 8, parameter JA = 12,
+    parameter SA = 12, parameter OA = 10, parameter HA = 10, parameter AA = 8,
+    parameter XA = 8      // system inputs and outputs: 2^XA
+) (
+    input  wire        clk,
+    input  wire        rst,
+    input  wire        host_we,
+    input  wire [25:0] host_addr,
+    input  wire [63:0] host_wdata,
+    output reg  [63:0] host_rdata,    // valid two cycles after host_addr
+    output wire        busy,
+    output reg         failed
+);
+    localparam CB = (NCORES <= 1) ? 1 : $clog2(NCORES);
+    localparam [7:0] CA8 = CA, RA8 = RA, TA8 = TA, JA8 = JA, SA8 = SA, OA8 = OA, HA8 = HA, AA8 = AA, XA8 = XA;
+
+    // ------------------------------------------------------------ registers
+    reg [63:0] ticks, lanes, seed, nstate, nin, nout;
+    reg [63:0] checksum, tick, lane, cycles;
+    reg [63:0] f_tick, f_lane, f_info, f_value;
+    reg        running, done_flag;
+    assign busy = running;
+
+    // controller memories
+    reg [63:0]   init_m [0:(1<<SA)-1];   // initial value of each state word
+    reg [CB-1:0] own_m  [0:(1<<SA)-1];   // core that computes each register
+    reg [63:0]   outt_m [0:(1<<XA)-1];   // system output k: [15:0] owner core, [47:16] slot
+    reg [63:0]   inlo_m [0:(1<<XA)-1];   // system input k: lo
+    reg [63:0]   incd_m [0:(1<<XA)-1];   //                 card = hi - lo + 1
+
+    wire [3:0]  region = host_addr[25:22];
+    wire [21:0] off    = host_addr[21:0];
+
+    always @(posedge clk)
+        if (host_we) case (region)
+            4'd6: init_m[off[SA-1:0]] <= host_wdata;
+            4'd7: own_m[off[SA-1:0]]  <= host_wdata[CB-1:0];
+            4'd8: outt_m[off[XA-1:0]] <= host_wdata;
+            4'd9: if (off[0]) incd_m[off[XA:1]] <= host_wdata; else inlo_m[off[XA:1]] <= host_wdata;
+            default: ;
+        endcase
+
+    reg  [SA-1:0] m_sa;  reg [63:0] init_q; reg [CB-1:0] own_q;
+    reg  [XA-1:0] m_xa;  reg [63:0] outt_q, inlo_q, incd_q;
+    always @(posedge clk) begin
+        init_q <= init_m[m_sa]; own_q <= own_m[m_sa];
+        outt_q <= outt_m[m_xa]; inlo_q <= inlo_m[m_xa]; incd_q <= incd_m[m_xa];
+    end
+
+    // ------------------------------------------------------------ cores
+    // core writes: host image regions 1..5 broadcast, region 5 JOB per core, STATE from controller
+    reg           c_we;  reg [2:0] c_wsel; reg [15:0] c_waddr; reg [63:0] c_wdata; reg [NCORES-1:0] c_wmask;
+    reg           go;
+    reg  [SA-1:0] n_ra;
+    reg  [OA-1:0] o_ra;
+    wire [NCORES-1:0]    c_done, c_failed, c_fkind;
+    wire [64*NCORES-1:0] c_n, c_o, c_fval, c_red;
+    wire [16*NCORES-1:0] c_finst, c_fidx;
+
+    genvar g;
+    generate for (g = 0; g < NCORES; g = g + 1) begin : core
+        strachey_core #(.CA(CA), .RA(RA), .TA(TA), .JA(JA), .SA(SA), .OA(OA), .HA(HA), .AA(AA)) u (
+            .clk(clk), .rst(rst),
+            .we(c_we & c_wmask[g]), .wsel(c_wsel), .waddr(c_waddr), .wdata(c_wdata),
+            .go(go), .done(c_done[g]),
+            .n_raddr(n_ra), .n_rdata(c_n[64*g +: 64]),
+            .o_raddr(o_ra), .o_rdata(c_o[64*g +: 64]),
+            .failed(c_failed[g]), .fail_inst(c_finst[16*g +: 16]), .fail_kind(c_fkind[g]),
+            .fail_idx(c_fidx[16*g +: 16]), .fail_value(c_fval[64*g +: 64]),
+            .reductions(c_red[64*g +: 64]));
+    end endgenerate
+
+    // ------------------------------------------------------------ hash and divider
+    reg          h_go;  reg [63:0] h_a, h_b;  wire h_done;  wire [63:0] h_y;
+    strachey_hash hash (.clk(clk), .rst(rst), .start(h_go), .a(h_a), .b(h_b), .done(h_done), .y(h_y));
+    reg          d_go;  reg [63:0] d_n, d_d;  wire d_done;  wire [127:0] d_q;  wire [63:0] d_r;
+    strachey_div sdiv (.clk(clk), .rst(rst), .start(d_go), .n({64'd0, d_n}), .d(d_d), .done(d_done), .q(d_q), .r(d_r));
+
+    // ------------------------------------------------------------ controller
+    localparam [4:0] E_IDLE = 0, E_INIT = 1, E_INIT1 = 2, E_STIM = 3, E_STIM1 = 4, E_STIM2 = 5,
+                     E_STIM3 = 6, E_STIM4 = 7, E_GO = 8, E_RUN = 9, E_COMMIT = 10, E_COMMIT1 = 11,
+                     E_OUT = 12, E_OUT1 = 13, E_OUT2 = 14, E_OUT3 = 15, E_NEXT = 16, E_FAIL = 17,
+                     E_WAIT = 18, E_FREC = 19;
+    reg [4:0]  es, eret;
+    reg [63:0] i;          // loop index
+    reg [63:0] tmp;
+    reg [CB-1:0] fc;       // failing core with the smallest instance
+
+    // the core with the first failure (lowest instance id)
+    integer ci;
+    always @(*) begin
+        fc = {CB{1'b0}};
+        for (ci = NCORES - 1; ci >= 0; ci = ci - 1)
+            if (c_failed[ci] && (!c_failed[fc] || c_finst[16*ci +: 16] <= c_finst[16*fc +: 16]))
+                fc = ci[CB-1:0];
+    end
+    // registered: the cores' failure outputs are stable once they are done, and this keeps the
+    // comparison chain out of the path to the failure registers
+    reg [CB-1:0] fc_q;
+    always @(posedge clk) fc_q <= fc;
+    wire all_done = &c_done;
+    wire any_fail = |c_failed;
+
+    // host writes into the cores' memories, when the controller does not need the port
+    wire host_core_w = host_we && region >= 4'd1 && region <= 4'd5;
+
+    always @(posedge clk) begin
+        go <= 1'b0; h_go <= 1'b0; d_go <= 1'b0;
+        c_we <= 1'b0;
+        if (host_core_w && !running) begin
+            c_we <= 1'b1;
+            c_wsel <= (region == 4'd5) ? 3'd6 : region[2:0];
+            c_waddr <= off[15:0];
+            c_wdata <= host_wdata;
+            c_wmask <= (region == 4'd5) ? ({{(NCORES-1){1'b0}}, 1'b1} << off[21:16]) : {NCORES{1'b1}};
+            // TYPE region 4 holds lo/hi interleaved: 2t -> TLO, 2t+1 -> THI
+            if (region == 4'd4) begin
+                c_wsel <= off[0] ? 3'd5 : 3'd4;
+                c_waddr <= {1'b0, off[15:1]};
+            end
+        end
+        if (running) cycles <= cycles + 1'b1;
+        if (rst) begin
+            es <= E_IDLE; running <= 1'b0; done_flag <= 1'b0; failed <= 1'b0;
+        end else case (es)
+        E_IDLE:
+            if (host_we && region == 4'd0 && off[7:0] == 8'd16 && host_wdata[0]) begin
+                running <= 1'b1; done_flag <= 1'b0; failed <= 1'b0;
+                tick <= 64'd0; lane <= 64'd0; checksum <= 64'd0; cycles <= 64'd0;
+                i <= nin; es <= E_INIT;
+            end
+        E_WAIT: es <= eret;
+        // ---- state := initial values (registers only; inputs are drawn each tick)
+        E_INIT: if (i == nstate) begin i <= 64'd0; es <= E_STIM; end
+                else begin m_sa <= i[SA-1:0]; eret <= E_INIT1; es <= E_WAIT; end
+        E_INIT1: begin
+            c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, i[SA-1:0]}; c_wdata <= init_q; c_wmask <= {NCORES{1'b1}};
+            i <= i + 1'b1; es <= E_INIT;
+        end
+        // ---- stimulus for input i
+        E_STIM: if (i == nin) es <= E_GO;
+                else begin m_xa <= i[XA-1:0]; h_a <= i; h_b <= lane; h_go <= 1'b1; es <= E_STIM1; end
+        E_STIM1: if (h_done) begin h_a <= seed; h_b <= tick ^ h_y; h_go <= 1'b1; es <= E_STIM2; end
+        E_STIM2: if (h_done) begin d_n <= h_y; d_d <= incd_q; d_go <= 1'b1; es <= E_STIM3; end
+        E_STIM3: if (d_done) begin
+            c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, i[SA-1:0]}; c_wdata <= inlo_q + d_r; c_wmask <= {NCORES{1'b1}};
+            i <= i + 1'b1; es <= E_STIM;
+        end
+        // ---- one parallel tick
+        E_GO:  begin go <= 1'b1; es <= E_STIM4; end
+        E_STIM4: es <= E_RUN;                 // let the cores drop `done`
+        E_RUN: if (all_done) begin
+            if (any_fail) es <= E_FREC;      // fc_q settles this cycle
+            else begin i <= 64'd0; es <= E_OUT; end
+        end
+        E_FREC: begin
+            failed <= 1'b1; f_tick <= tick; f_lane <= lane;
+            f_info <= {31'd0, c_fkind[fc_q], c_fidx[16*fc_q +: 16], c_finst[16*fc_q +: 16]};
+            f_value <= c_fval[64*fc_q +: 64];
+            es <= E_FAIL;
+        end
+        // ---- fold outputs into the checksum
+        E_OUT: if (i == nout) begin i <= nin; es <= E_COMMIT; end
+               else begin m_xa <= i[XA-1:0]; h_a <= i; h_b <= lane ^ 64'h5157; h_go <= 1'b1; es <= E_OUT1; end
+        E_OUT1: if (h_done) begin tmp <= h_y; o_ra <= outt_q[16 +: OA]; eret <= E_OUT2; es <= E_WAIT; end
+        E_OUT2: begin
+            h_a <= c_o[64*outt_q[CB-1:0] +: 64]; h_b <= tick ^ tmp; h_go <= 1'b1; es <= E_OUT3;
+        end
+        E_OUT3: if (h_done) begin checksum <= checksum + h_y; i <= i + 1'b1; es <= E_OUT; end
+        // ---- commit: broadcast each register's next value from its owner
+        E_COMMIT: if (i == nstate) es <= E_NEXT;
+                  else begin m_sa <= i[SA-1:0]; n_ra <= i[SA-1:0]; eret <= E_COMMIT1; es <= E_WAIT; end
+        E_COMMIT1: begin
+            c_we <= 1'b1; c_wsel <= 3'd7; c_waddr <= {{(16-SA){1'b0}}, i[SA-1:0]}; c_wmask <= {NCORES{1'b1}};
+            c_wdata <= c_n[64*own_q +: 64];
+            i <= i + 1'b1; es <= E_COMMIT;
+        end
+        E_NEXT:
+            if (tick + 1'b1 == ticks) begin
+                tick <= 64'd0;
+                if (lane + 1'b1 == lanes) begin running <= 1'b0; done_flag <= 1'b1; es <= E_IDLE; end
+                else begin lane <= lane + 1'b1; i <= nin; es <= E_INIT; end
+            end else begin tick <= tick + 1'b1; i <= 64'd0; es <= E_STIM; end
+        E_FAIL: begin running <= 1'b0; done_flag <= 1'b1; es <= E_IDLE; end
+        default: es <= E_IDLE;
+        endcase
+        // control registers (region 0)
+        if (host_we && region == 4'd0 && !running) case (off[7:0])
+            8'd8:  ticks  <= host_wdata;
+            8'd9:  lanes  <= host_wdata;
+            8'd10: seed   <= host_wdata;
+            8'd11: nstate <= host_wdata;
+            8'd12: nin    <= host_wdata;
+            8'd13: nout   <= host_wdata;
+            default: ;
+        endcase
+    end
+
+    // ------------------------------------------------------------ host reads (2-cycle latency)
+    reg [63:0] red_sum;
+    integer ri;
+    always @(*) begin
+        red_sum = 64'd0;
+        for (ri = 0; ri < NCORES; ri = ri + 1) red_sum = red_sum + c_red[64*ri +: 64];
+    end
+    reg [63:0] rd;
+    always @(*) begin
+        rd = 64'd0;
+        if (region == 4'd0) case (off[7:0])
+            8'd0:  rd = `ENGINE_MAGIC;
+            8'd1:  rd = NCORES;
+            8'd2:  rd = {8'd0, XA8, AA8, HA8, OA8, SA8, JA8, TA8};
+            8'd3:  rd = {48'd0, RA8, CA8};
+            8'd8:  rd = ticks;
+            8'd9:  rd = lanes;
+            8'd10: rd = seed;
+            8'd11: rd = nstate;
+            8'd12: rd = nin;
+            8'd13: rd = nout;
+            8'd17: rd = {61'd0, failed, done_flag, running};
+            8'd18: rd = checksum;
+            8'd19: rd = f_tick;
+            8'd20: rd = f_lane;
+            8'd21: rd = f_info;
+            8'd22: rd = f_value;
+            8'd23: rd = cycles;
+            8'd24: rd = red_sum;
+            8'd25: rd = tick;
+            8'd26: rd = lane;
+            default: rd = 64'd0;
+        endcase
+    end
+    reg [63:0] rd1;
+    always @(posedge clk) begin rd1 <= rd; host_rdata <= rd1; end
+endmodule

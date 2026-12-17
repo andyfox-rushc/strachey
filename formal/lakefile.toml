@@ -17,3 +17,7 @@ rev = "v4.37.0"
 
 [[lean_lib]]
 name = "Strachey"
+
+[[lean_exe]]
+name = "strachey-oracle"
+root = "Oracle"

@@ -78,8 +78,8 @@ Each milestone cuts through all components at increasing scale. Each ends with a
 
 ### M0: groundwork
 - Repository: `~/language_ideas/strachey` (GitHub `andyfox-rushc/strachey`); the prototype imported into `strachey-0.1/` without build outputs and renamed from Weft throughout. *(done 2026-12-16)*
-- Install Lean 4 (elan) and Z3 (Z3 needs `sudo apt install z3`, which the user runs). *(Lean 4.37.0 + Mathlib done 2026-12-16; Z3 pending)*
-- Create the layout above, plus top-level `make` / CMake targets. *(top-level `make check` done; `cpp/` done; `rtl/`, `platform/` arrive with their M1 code)*
+- Install Lean 4 (elan) and Z3 (Z3 needs `sudo apt install z3`, which the user runs). *(Lean 4.37.0 + Mathlib and Z3 4.8.7 done 2026-12-16)*
+- Create the layout above, plus top-level `make` / CMake targets. *(done 2026-12-16: `make check` covers formal, proto, cpp, the Lean oracle, the Verilator engines and the M1 tests)*
 - Write `spec/strachey-core.md` v0.1: FCore syntax, types and synchronous semantics, and partitions with the decomposition theorem stated. Draft the `.sti` image format. *(done 2026-12-16)*
 - **Accept:** a clean repository; the prototype's 26 tests green; empty Lean, C++ and RTL builds succeed in CI-style `make check`.
 
@@ -88,13 +88,13 @@ One design carries everything: the `Mod[1001]` multiply–accumulate, written on
 
 | part | M1 scope |
 |---|---|
-| 1 formal | Lean: FCore subset (ints, mods, bools, `case`, `reg`); the tick semantics; **the decomposition theorem** in general form (substitution-property partitions with meet = identity ⇒ parallel realisation), and the CRT instance discharging the `mac` decomposition. *Done 2026-12-16: Theorem 7 (lattice and quotient-function forms) and the CRT instance, standard axioms only. Remaining: FCore syntax and tick semantics in Lean.* |
+| 1 formal | Lean: FCore subset (ints, mods, bools, `case`, `reg`); the tick semantics; **the decomposition theorem** in general form (substitution-property partitions with meet = identity ⇒ parallel realisation), and the CRT instance discharging the `mac` decomposition. *Done 2026-12-16: Theorem 7 (lattice and quotient-function forms) and the CRT instance; FCore images and their tick semantics (`Strachey/Sti.lean`), a compiled system as a `Machine` so Theorem 7 applies to images (`Image.machine`), and the `Mod` primitives proved to be ring operations in `ZMod m` (`apply_mod`), which is the bit-level licence for `decompose`. 10 theorems, standard axioms only. The **Lean oracle** (`lake exe strachey-oracle`) decodes `.sti` files and runs them with these definitions.* |
 | 2 host | C++: a parser for the M1 subset → FCore → `.sti`; a template-instantiation **reducer**; the stimulus and checksum discipline; `strachey run`. *Done 2026-12-16, except the parser: `cpp/` has the SG reader, the `.sti` encoder, decoder and dump, and a threaded graph reducer whose checksums equal the reference interpreter's on every example at 1 and 4 threads (`tests/m1/run.sh`). For M1 the source is elaborated by the prototype's tested front end (`strachey-0.1`, `.strachey` → SG); the C++ parser moves to M3 with the full front end.* |
-| 3 FPGA engine | Verilog: a **parallel graph-reduction engine** with 1–4 cores over a shared banked heap in BRAM, a tick barrier and simple work distribution. It runs in Verilator first. |
-| 4 driver | `libstracheydev`: framed protocol (load, run, status, read) over pty-sim and UART. |
-| 5 prompt | Host-side REPL only, with the same commands the monitor will implement in M2. |
+| 3 FPGA engine | Verilog: a **parallel graph-reduction engine** with 1–4 cores over a shared banked heap in BRAM, a tick barrier and simple work distribution. It runs in Verilator first. *Done 2026-12-16 (`rtl/engine/`): N demand-driven reduction cores with an explicit stack and update in place; the template spine is shared, never copied, and instantiation is O(1) (an epoch per heap head); the controller draws the stimulus on chip, commits the next state at the tick barrier and folds the checksum. Bit-exact with the host at 1, 2 and 4 cores, including failures.* |
+| 4 driver | `libstracheydev`: framed protocol (load, run, status, read) over pty-sim and UART. *Done 2026-12-16 (`cpp/src/device.cpp`): pluggable transports (serial/pty; a direct bus in simulation); the loader does the load-time placement of spec §6.4 and refuses images that do not fit.* |
+| 5 prompt | Host-side REPL only, with the same commands the monitor will implement in M2. *Done 2026-12-16: `strachey repl` (load, target host/device, run, status, dump).* |
 | 6 transformations | `decompose`, checked by computation and the Lean lemma; it emits three parallel processes. *Done 2026-12-16: `strachey decompose x.sg --inst u --by 7,11,13` pushes q_d through the ring fragment, emits carry-free lanes and a CRT reconstruction, rewrites registered consumers, and refuses anything outside the proved fragment. Checked three ways: checksums, an exhaustive model-checked miter (1001 states), and a negative control.* |
-| 7 portability | Platform layers `verilator` and `ac701`, plus a second vendor family in synthesis and simulation only (Yosys `synth_gowin` or `synth_intel`, with a sim top). |
+| 7 portability | Platform layers `verilator` and `ac701`, plus a second vendor family in synthesis and simulation only (Yosys `synth_gowin` or `synth_intel`, with a sim top). *Done 2026-12-16: `platform/verilator`; `platform/ac701` (a clock, a reset and pins around the vendor-independent `strachey_engine_system`; bitstream built, 4 cores at 80 MHz, see below); `platform/gowin` (Yosys `synth_gowin`, and the gate-level netlist simulated with behavioural BSRAM models gives the golden checksums).* |
 
 - **Accept:**
   - The Lean decomposition theorem and the CRT instance have no `sorry`.
@@ -102,6 +102,24 @@ One design carries everything: the `Mod[1001]` multiply–accumulate, written on
   - The second-platform build synthesises and its simulation matches.
   - The decomposed `mac` equals the undecomposed one, by checksum and by proof.
 - **Measure, not target:** ticks per second on each executor. This is the first honest data point on reduction-engine speed.
+- **Status 2026-12-16:** every acceptance item holds except the run on the AC701 itself, which needs the board attached (its bitstream is built). `tests/m1/executors.sh` runs the same `.sti` files on the host (1 and 4 threads), the Lean oracle, the engine at 1, 2 and 4 cores, the UART path and the Gowin gate-level netlist, and all agree, including on the first failure.
+- **Measured** (`ring` of 64 processes; `mac_rns` of 5), ticks per second:
+
+  | executor | ring64 | mac_rns |
+  |---|---|---|
+  | host C++ reducer, 1 thread (WSL2) | 30,900 | 1,333,000 |
+  | host C++ reducer, 4 threads | 16,000 | 19,700 |
+  | Lean oracle | 5,700 | 200,000 |
+  | engine, 1 core at 80 MHz (cycle-exact sim) | 1,800 | 69,000 |
+  | engine, 4 cores at 80 MHz | 7,000 | 120,000 |
+
+  **Findings.** The engine is correct and scales with cores (ring64: 1.8k, 3.6k, 7.0k ticks/s at 1, 2, 4 cores), but the M1 engine is 4–11× *slower* than one host thread, the risk the plan named first. The causes are known and are M4's agenda:
+  1. **Cycles per reduction.** There are about 24. Each step waits on a synchronous read, a node is re-visited after each child, and wrap and mmul go through a sequential divider. Every node of a template is demanded every tick (the operands are strict), so a core can evaluate in template order, pipelined, at about one node per cycle: 10–20× less.
+  2. **More cores.** Only 4 fit on the AC701 because each core holds its own copy of the code memory: 201 of 365 BRAM tiles. Sharing the code memory between cores (dual-port BRAM, or a broadcast-instantiation bus) allows 16–32 cores.
+  3. **Clock.** 80 MHz now; 100–150 MHz after pipelining the ALU.
+
+  Together these give two to three orders of magnitude over the host reducer, and that is the M4 target. With 4 threads the host is *slower* than with 1 on these designs: they are too small for the per-tick barrier.
+- **Gowin finding:** the full top needs about 25.6k LUT4s and 51 BSRAMs. That exceeds a GW2A-18 because Yosys 0.43 maps the two 64×64 multipliers to LUTs, not to DSP blocks. Gowin's own tools, or a GW2A-55 or GW5A part, resolve it; place-and-route is outside M1.
 
 ### M2: symbolic entry and the FPGA prompt
 - **Entry:** enums, state machines (`machine … state … next … case`), state tables, and regular expressions → machines (Myhill–Nerode construction, minimal by construction).
