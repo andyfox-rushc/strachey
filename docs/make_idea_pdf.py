@@ -317,7 +317,7 @@ def build(out):
                "the user's choice for each type or signal, or the tools' choice if left open:"))
     s.append(Preformatted(
         "type Sample = Int[-2048..2047] as twos          -- two's complement (12 bits)\n"
-        "type Acc    = Int[0..1000]     as rns(7,11,13)  -- residue number system\n"
+        "type Acc    = Mod[1001]        as rns(7,11,13)  -- residue number system\n"
         "type Coef   = Int[-100..100]                    -- abstract: the tools choose\n"
         "type Expr   = Sym Int[0..255]                   -- symbolic: x + y stays a term\n"
         "type Word   = Bits[16]                          -- HDL-style wrap-around bits", code))
@@ -334,9 +334,10 @@ def build(out):
     ], [TW * 0.27, TW * 0.40, TW * 0.33]))
     s.append(P("Changing a representation never changes what a design means: every encoding must agree with the "
                "exact mathematical value, and that is a theorem, not a hope. <i>Built so far:</i> exact ranged and "
-               "modular types, <font name='Mono'>Bits[n]</font>, and RNS by <font name='Mono'>decompose</font>, "
-               "with two\u2019s complement and RNS refinement proved in Lean. The <font name='Mono'>as \u2026</font> "
-               "declarations, abstract and <font name='Mono'>Sym</font> types are planned.", small))
+               "modular types, <font name='Mono'>Bits[n]</font>, the <font name='Mono'>as \u2026</font> declarations "
+               "(two\u2019s complement, binary, offset, Gray, one-hot and RNS, each proved exact in Lean; RNS is "
+               "realised by the proved decomposition) and abstract types, for which the tools choose. "
+               "<font name='Mono'>Sym</font> types are planned.", small))
 
     s.append(P("Symbolic entry: from formal languages to logic to the FPGA", h2))
     s.append(P("A central aim is to <b>connect formal language theory to logic design to FPGA realisation</b>. "
@@ -617,13 +618,16 @@ def build(out):
          "k-induction or gives the shortest counterexample, in agreement with the explicit model checker. <i>Deferred to M4:</i> "
          "symbolic reduction in the engine hardware."],
         ["M3 the language and proofs at full size",
-         "<b>Acceptance items hold in simulation.</b> The C++ front end reads the whole language and gives graphs "
+         "<b>Complete in simulation.</b> The C++ front end reads the whole language and gives graphs "
          "byte-identical to the prototype\u2019s, checked on all examples, its test sources and 1000 random programs. "
          "Memories and <font name='Mono'>Bits[n]</font> HDL operators work on every executor and match independent "
          "models. Lean proves two\u2019s complement and RNS refinement, the \u03bcFP laws (fusion, retiming, "
-         "space\u2013time folding), the memory and bit-operator desugarings, and sharing and folding in elaboration. "
-         "<font name='Mono'>decompose</font> can be asked for in the source. <i>Still open:</i> value representation "
-         "declarations, abstract types, surface \u03bcFP combinators."],
+         "space\u2013time folding), the memory and bit-operator desugarings, the binary encodings, and every step of "
+         "elaboration (inlining, sharing and folding, path conditions, dead-node removal). Types can declare their "
+         "representation (<font name='Mono'>as twos</font>, <font name='Mono'>as rns(7,11,13)</font>, \u2026; "
+         "residues are realised by the proved decomposition), and designs can be written with \u03bcFP "
+         "combinators (<font name='Mono'>row</font>, <font name='Mono'>map</font>, <font name='Mono'>loop</font>, "
+         "\u2026) whose laws Z3 checks on instances. <i>Still to do:</i> a board run of the M3 examples."],
         ["M4 parallel performance",
          "<b>In progress.</b> The Lean semantics evaluates a template\u2019s locals in order, so the new core streams them "
          "through a six-stage pipeline with forwarding, about one node a cycle. A radix-16 divider, shared code tables and "

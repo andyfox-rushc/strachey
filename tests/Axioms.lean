@@ -59,3 +59,10 @@ import Strachey
 #print axioms Strachey.Elab.valAt_append
 #print axioms Strachey.Elab.build_sound
 #print axioms Strachey.Elab.elaborate_sound
+#print axioms Strachey.Elab.inline_sound
+#print axioms Strachey.Elab.elaborate_inline_sound
+#print axioms Strachey.Elab.eval_rename
+#print axioms Strachey.Elab.path_sound
+#print axioms Strachey.Elab.path_complete
+#print axioms Strachey.Elab.prune_sound
+#print axioms Strachey.Elab.prune_wf
