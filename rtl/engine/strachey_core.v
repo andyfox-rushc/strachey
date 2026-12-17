@@ -9,23 +9,30 @@
 // local a tick needs is evaluated and none needs to be revisited. The meaning of a template is
 // defined this way in the Lean semantics (formal/Strachey/Sti.lean, `evalTemplate`: every
 // local in order, then the root tuple). The core therefore streams the template's nodes
-// through a five-stage pipeline and finishes about one node per cycle:
+// through a six-stage pipeline and finishes about one node per cycle:
 //
 //   0 F   issue the code read for node i
 //   1     code memory read (on the advancing edge)
 //   2 D   decode: issue the operand reads (heap, arguments) and the result type's range
 //   3     operand memories read
-//   4 E   operands (with forwarding from the node just finished), operate, write the heap
+//   4 E1  select each operand (heap, argument or immediate; or the last result, see below),
+//         derive the type's constants, and register them
+//   5 E2  operate, write the heap
 //
-// Most operators finish in E in one cycle. mul, mmul, div, mod and an out-of-range wrap go
-// to the sequential unit (strachey_alu) and stall the pipeline until it is done. All memory
-// output registers advance only with the pipeline, so a stall freezes every stage.
+// Most operators finish in E2 in one cycle. mul, mmul, div and mod go to the sequential unit
+// (strachey_alu) and stall the pipeline until it is done; a wrap takes one more cycle, in which
+// its range test is registered, and only a wrap from outside the type goes to the unit. So
+// whether the pipeline advances depends on registers and the opcode only, never on a value:
+// that signal enables every memory of the core. All memory output registers advance only with
+// the pipeline, so a stall freezes every stage.
 //
-// Forwarding: a node's operand reads happen on the edge that moves it into E. A result
-// written on that same edge (by the node then in E) is not seen, so it is forwarded; results
-// written earlier are in the heap. That is the only hazard.
+// Forwarding: node k's operand reads happen on the edge that moves it into E1, the edge on
+// which node k-2 writes its result, which the read does not see. So E1 takes node k-2's result
+// from the "last result" register, and E2 takes node k-1's from the same register a cycle
+// later (k-1 finishes on the edge that moves k into E2). In E2 that is a two-input choice
+// before the operator, the one loop that must close in a cycle. Older results are in the heap.
 //
-// A narrow failure is found in E, before the asserts, which are checked on the root tuple
+// A narrow failure is found in E2, before the asserts, which are checked on the root tuple
 // afterwards, in the order of the Lean semantics. Only the first failure of a tick is kept,
 // and jobs run in increasing instance order.
 `include "strachey_engine_defs.vh"
@@ -151,9 +158,16 @@ module strachey_core #(
     reg [HA-1:0]  p1_i, p2_i, p3_i, p4_i;
     reg [63:0]    p3_h, p3_o1, p3_o2, p3_o3;
     reg [63:0]    p4_h, p4_o1, p4_o2, p4_o3;
-    reg [HA:0]    ndone;              // nodes through E
-    reg           e_wait;             // the node in E is in the sequential unit
-    reg           fw_v;  reg [HA-1:0] fw_i;  reg [63:0] fw_d;   // E's result of the last cycle
+    reg           p5_v;  reg [HA-1:0] p5_i;  reg [63:0] p5_h;   // E2
+    reg [63:0]    p5_x, p5_y, p5_z, p5_lo, p5_hi, p5_m, p5_span;
+    reg           p5_k1, p5_k2, p5_k3;                          // operand is node k-1's result
+    reg [HA:0]    ndone;              // nodes through E2
+    reg           e_wait;             // the node in E2 is in its second cycle (wrap) or the unit
+    reg           wq_fast;            // ... a wrap already in range: its value is wq_v
+    reg  [63:0]   wq_v;
+    reg           fw_v;  reg [HA-1:0] fw_i;  reg [63:0] fw_d;   // the last result (sticky)
+    reg           nf_p;  reg [HA-1:0] nf_i;  reg [63:0] nf_x;   // a narrow failure, recorded
+                                                                // the next cycle (timing)
 
     // ---- the root tuple: one atom a cycle after a 5-cycle latency
     reg [11:0]    rk_iss;
@@ -165,33 +179,43 @@ module strachey_core #(
     wire [JA-1:0] ag_j   = ag_iss;
     wire [AA-1:0] ag_a   = ag_got;
 
-    // ------------------------------------------------------------ E stage
+    // ------------------------------------------------------------ E1: operands
     wire [3:0]  t1 = p4_o1[63:60], t2 = p4_o2[63:60], t3 = p4_o3[63:60];
-    wire        e_pri = p4_v && (p4_h[63:60] == `TAG_PRI);
-    wire [4:0]  opc = p4_h[4:0];
     function [63:0] opnd(input [3:0] t, input [63:0] o, input [63:0] aq, input [63:0] hq);
         if (t == `TAG_INT) opnd = sext60(o);
         else if (t == `TAG_ARG) opnd = aq;
-        else if (fw_v && o[HA-1:0] == fw_i) opnd = fw_d;
+        else if (fw_v && o[HA-1:0] == fw_i) opnd = fw_d;      // node k-2
         else opnd = hq;
     endfunction
-    wire [63:0] x = opnd(t1, p4_o1, a_q1, h_q1);
-    wire [63:0] y = opnd(t2, p4_o2, a_q2, h_q2);
-    wire [63:0] z = opnd(t3, p4_o3, a_q3, h_q3);
-    wire [63:0] lo = tlo_q, hi = thi_q;
+    // the operand is the result of the node now in E2 (k-1), which finishes as this one enters
+    wire        e2_pri = p5_v && (p5_h[63:60] == `TAG_PRI);
+    wire        k1 = (t1 == `TAG_LOC) && e2_pri && p4_o1[HA-1:0] == p5_i;
+    wire        k2 = (t2 == `TAG_LOC) && e2_pri && p4_o2[HA-1:0] == p5_i;
+    wire        k3 = (t3 == `TAG_LOC) && e2_pri && p4_o3[HA-1:0] == p5_i;
+
+    // ------------------------------------------------------------ E2: operate
+    wire        e_pri = e2_pri;
+    wire [4:0]  opc = p5_h[4:0];
+    wire [63:0] x = p5_k1 ? fw_d : p5_x;
+    wire [63:0] y = p5_k2 ? fw_d : p5_y;
+    wire [63:0] z = p5_k3 ? fw_d : p5_z;
+    wire [63:0] lo = p5_lo, hi = p5_hi, m = p5_m, span = p5_span;
     wire signed [63:0] sx = x, sy = y, slo = lo, shi = hi;
-    wire [63:0] m     = hi + 64'd1;
-    wire [63:0] span  = hi - lo + 64'd1;
     wire [63:0] d_wr  = x - lo;
     wire signed [63:0] sd_wr = d_wr;
     wire [63:0] s_add = x + y;
     wire [63:0] s_sub = x - y;
+    // madd x + y - m and msub x - y + m, each as one carry chain: three operands are reduced
+    // to two by a carry-save step (operands in 0..m-1, so a sign test picks the result)
+    function [63:0] add3(input [63:0] a, input [63:0] b, input [63:0] c, input cin);
+        add3 = (a ^ b ^ c) + {(a & b | a & c | b & c), 1'b0} + {63'd0, cin}; // [63:0] of the sum
+    endfunction
+    wire [63:0] a_m   = add3(x, y, ~m, 1'b1);
+    wire [63:0] s_m   = add3(x, ~y, m, 1'b1);
     wire        out_of = (sx < slo) || (sx > shi);
     // the operators that finish in one cycle (bit-exact with strachey_alu and core.hpp)
     reg  [63:0] v1;
-    reg         slow;
     always @* begin
-        slow = 1'b0;
         case (opc)
         `P_ADD:    v1 = s_add;
         `P_SUB:    v1 = s_sub;
@@ -204,8 +228,8 @@ module strachey_core #(
         `P_AND:    v1 = x & y;
         `P_OR:     v1 = x | y;
         `P_XOR:    v1 = x ^ y;
-        `P_MADD:   v1 = (s_add >= m) ? s_add - m : s_add;
-        `P_MSUB:   v1 = s_sub[63] ? s_sub + m : s_sub;
+        `P_MADD:   v1 = a_m[63] ? s_add : a_m;
+        `P_MSUB:   v1 = s_sub[63] ? s_m : s_sub;
         `P_NEG:    v1 = -x;
         `P_ABS:    v1 = x[63] ? -x : x;
         `P_NOT:    v1 = 64'd1 - x;
@@ -213,11 +237,13 @@ module strachey_core #(
         `P_MNEG:   v1 = (x == 64'd0) ? 64'd0 : m - x;
         `P_SAT, `P_NARROW: v1 = (sx < slo) ? lo : (sx > shi) ? hi : x;
         `P_MUX:    v1 = (x != 64'd0) ? y : z;
-        `P_WRAP:   begin v1 = x; slow = sd_wr[63] || d_wr >= span; end
-        `P_MUL, `P_MMUL, `P_DIV, `P_MOD: begin v1 = 64'd0; slow = 1'b1; end
         default:   v1 = 64'd0;
         endcase
     end
+    // operators that take more than one cycle: known from the opcode alone
+    wire        slow = (opc == `P_MUL) || (opc == `P_MMUL) || (opc == `P_DIV) || (opc == `P_MOD) ||
+                       (opc == `P_WRAP);
+    wire        w_in = !sd_wr[63] && d_wr < span;                   // a wrap already in range
     wire        n_fail1 = (opc == `P_NARROW) && out_of && (y != 64'd0);
 
     // the sequential unit
@@ -229,21 +255,22 @@ module strachey_core #(
     strachey_alu alu (.clk(clk), .rst(rst), .start(alu_go), .op(alu_op), .x(ax), .y(ay), .z(az),
                       .lo(alo), .hi(ahi), .done(alu_done), .v(alu_v), .nfail(alu_nfail));
 
-    // E finishes its node this cycle: a fast operator, a non-PRI node, or the unit's result
-    wire        e_fin = p4_v && (!e_pri || (e_wait ? alu_done : !slow));
-    wire [63:0] e_val = e_wait ? alu_v : v1;
+    // E2 finishes its node this cycle: a fast operator, a non-PRI node, a wrap in range (second
+    // cycle), or the unit's result. Registers and the opcode only.
+    wire        e_fin = p5_v && (!e_pri || (e_wait ? (wq_fast || alu_done) : !slow));
+    wire [63:0] e_val = e_wait ? (wq_fast ? wq_v : alu_v) : v1;
     wire        ev    = (cs == C_EV);
-    wire        adv   = !p4_v || e_fin;            // the pipeline moves
+    wire        adv   = !p5_v || e_fin;            // the pipeline moves
     assign rd_en = !ev || adv;
     assign h_we  = ev && e_fin && e_pri;
-    assign h_wa  = p4_i;
+    assign h_wa  = p5_i;
     assign h_wd  = e_val;
 
     always @(posedge clk) begin
-        a_we <= 1'b0; n_we <= 1'b0; o_we <= 1'b0; alu_go <= 1'b0;
+        a_we <= 1'b0; n_we <= 1'b0; o_we <= 1'b0; alu_go <= 1'b0; nf_p <= 1'b0;
         if (rst) begin
             cs <= C_IDLE; done <= 1'b1; failed <= 1'b0; reductions <= 64'd0;
-            p1_v <= 1'b0; p2_v <= 1'b0; p3_v <= 1'b0; p4_v <= 1'b0; e_wait <= 1'b0; fw_v <= 1'b0;
+            p1_v <= 1'b0; p2_v <= 1'b0; p3_v <= 1'b0; p4_v <= 1'b0; p5_v <= 1'b0; e_wait <= 1'b0; fw_v <= 1'b0;
         end else case (cs)
         C_IDLE: if (go) begin
             done <= 1'b0; failed <= 1'b0;
@@ -283,25 +310,30 @@ module strachey_core #(
             if (ag_sv[1]) begin a_we <= 1'b1; a_wa <= ag_a; a_wd <= s_q; ag_got <= ag_got + 1'b1; end
             if (ag_got == arity) begin
                 fi <= {(HA+1){1'b0}}; ndone <= {(HA+1){1'b0}};
-                p1_v <= 1'b0; p2_v <= 1'b0; p3_v <= 1'b0; p4_v <= 1'b0; e_wait <= 1'b0; fw_v <= 1'b0;
+                p1_v <= 1'b0; p2_v <= 1'b0; p3_v <= 1'b0; p4_v <= 1'b0; p5_v <= 1'b0; e_wait <= 1'b0; fw_v <= 1'b0;
                 cs <= C_EV;
             end
         end
         // ---- evaluate the locals in order
         C_EV: begin
-            // E: the unit is started for a slow node; a finished node is recorded
-            fw_v <= 1'b0;
-            if (p4_v && e_pri && !e_wait && slow) begin
-                alu_go <= 1'b1; alu_op <= opc; ax <= x; ay <= y; az <= z; alo <= lo; ahi <= hi;
+            // E2: a slow node's first cycle (a wrap in range finishes in its second; anything else
+            // starts the unit); a finished node is recorded and becomes the last result
+            if (p5_v && e_pri && !e_wait && slow) begin
                 e_wait <= 1'b1;
+                wq_fast <= (opc == `P_WRAP) && w_in; wq_v <= x;
+                if (!((opc == `P_WRAP) && w_in)) begin
+                    alu_go <= 1'b1; alu_op <= opc; ax <= x; ay <= y; az <= z; alo <= lo; ahi <= hi;
+                end
             end
             if (e_fin) begin
                 e_wait <= 1'b0;
                 ndone <= ndone + 1'b1;
                 if (e_pri) begin
-                    fw_v <= 1'b1; fw_i <= p4_i; fw_d <= e_val;
+                    fw_v <= 1'b1; fw_i <= p5_i; fw_d <= e_val;
                     reductions <= reductions + 1'b1;
-                    if (e_wait ? alu_nfail : n_fail1) record_fail(1'b1, {{(16-HA){1'b0}}, p4_i}, e_wait ? ax : x);
+                    if (e_wait ? (!wq_fast && alu_nfail) : n_fail1) begin
+                        nf_p <= 1'b1; nf_i <= p5_i; nf_x <= e_wait ? ax : x;
+                    end
                 end
             end
             if (adv) begin
@@ -317,17 +349,24 @@ module strachey_core #(
                 h_ra1 <= c1_q[HA-1:0]; h_ra2 <= c2_q[HA-1:0]; h_ra3 <= c3_q[HA-1:0];
                 a_ra1 <= c1_q[AA-1:0]; a_ra2 <= c2_q[AA-1:0]; a_ra3 <= c3_q[AA-1:0];
                 t_ra  <= c0_q[8+TA-1:8];
-                // 3 -> E
+                // 3 -> E1
                 p4_v <= p3_v; p4_i <= p3_i;
                 p4_h <= p3_h; p4_o1 <= p3_o1; p4_o2 <= p3_o2; p4_o3 <= p3_o3;
+                // E1 -> E2
+                p5_v <= p4_v; p5_i <= p4_i; p5_h <= p4_h;
+                p5_x <= opnd(t1, p4_o1, a_q1, h_q1);
+                p5_y <= opnd(t2, p4_o2, a_q2, h_q2);
+                p5_z <= opnd(t3, p4_o3, a_q3, h_q3);
+                p5_k1 <= k1; p5_k2 <= k2; p5_k3 <= k3;
+                p5_lo <= tlo_q; p5_hi <= thi_q; p5_m <= thi_q + 64'd1; p5_span <= thi_q - tlo_q + 64'd1;
             end
             if (ndone + (e_fin ? 1'b1 : 1'b0) == nloc) begin
                 rk_iss <= 12'd0; rq1_v <= 1'b0; rq2_v <= 1'b0; rq3_v <= 1'b0; rq4_v <= 1'b0;
-                p1_v <= 1'b0; p2_v <= 1'b0; p3_v <= 1'b0; p4_v <= 1'b0;
+                p1_v <= 1'b0; p2_v <= 1'b0; p3_v <= 1'b0; p4_v <= 1'b0; p5_v <= 1'b0;
                 cs <= C_ROOT;
             end
         end
-        // ---- the root tuple: next state, outputs, asserts (obligations were checked in E)
+        // ---- the root tuple: next state, outputs, asserts (obligations were checked in E2)
         C_ROOT: begin
             if (rk_iss != nroot) begin r_ra <= rbase + rk_iss[RA-1:0]; rk_iss <= rk_iss + 1'b1; end
             rq1_v <= (rk_iss != nroot); rq1_k <= rk_iss;
@@ -353,5 +392,8 @@ module strachey_core #(
         C_FIN: begin done <= 1'b1; cs <= C_IDLE; end
         default: cs <= C_IDLE;
         endcase
+        // a narrow failure found in E2 the cycle before (in order: the root tuple's asserts are
+        // checked at least five cycles after the last node)
+        if (!rst && nf_p) record_fail(1'b1, {{(16-HA){1'b0}}, nf_i}, nf_x);
     end
 endmodule

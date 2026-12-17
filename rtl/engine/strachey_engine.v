@@ -146,24 +146,18 @@ module strachey_engine #(
     localparam [4:0] E_IDLE = 0, E_INIT = 1, E_INIT1 = 2, E_STIM = 3, E_STIM1 = 4, E_STIM2 = 5,
                      E_STIM3 = 6, E_STIM4 = 7, E_GO = 8, E_RUN = 9, E_COMMIT = 10, E_COMMIT1 = 11,
                      E_OUT = 12, E_OUT1 = 13, E_OUT2 = 14, E_OUT3 = 15, E_NEXT = 16, E_FAIL = 17,
-                     E_WAIT = 18, E_FREC = 19;
+                     E_WAIT = 18, E_FREC = 19, E_FSCAN = 20;
     reg [4:0]  es, eret;
     reg [63:0] i;          // loop index
     reg [63:0] tmp;
-    reg [CB-1:0] fc;       // failing core with the smallest instance
-
-    // the core with the first failure (lowest instance id)
-    integer ci;
-    always @(*) begin
-        fc = {CB{1'b0}};
-        for (ci = NCORES - 1; ci >= 0; ci = ci - 1)
-            if (c_failed[ci] && (!c_failed[fc] || c_finst[16*ci +: 16] <= c_finst[16*fc +: 16]))
-                fc = ci[CB-1:0];
-    end
-    // registered: the cores' failure outputs are stable once they are done, and this keeps the
-    // comparison chain out of the path to the failure registers
-    reg [CB-1:0] fc_q;
-    always @(posedge clk) fc_q <= fc;
+    // The core with the first failure (lowest instance id; the lowest core on a tie) is found
+    // by a scan over the cores, one a cycle, once they are all done: their failure outputs are
+    // stable then, and a scan keeps an NCORES-way comparison chain out of the clock period.
+    // It costs NCORES cycles, and only in a tick that fails.
+    reg [CB-1:0] fc_q;     // the best so far
+    reg          fc_v;     // ... is a failing core
+    reg [CB:0]   fs;       // the core being looked at
+    wire [CB-1:0] fs_c = fs[CB-1:0];
     wire all_done = &c_done;
     wire any_fail = |c_failed;
 
@@ -222,9 +216,17 @@ module strachey_engine #(
         E_GO:  begin go <= 1'b1; es <= E_STIM4; end
         E_STIM4: es <= E_RUN;                 // let the cores drop `done`
         E_RUN: if (all_done) begin
-            if (any_fail) es <= E_FREC;      // fc_q settles this cycle
+            if (any_fail) begin fs <= {(CB+1){1'b0}}; fc_v <= 1'b0; es <= E_FSCAN; end
             else begin i <= 64'd0; es <= E_OUT; end
         end
+        E_FSCAN:
+            if (fs == NCORES) es <= E_FREC;
+            else begin
+                if (c_failed[fs_c] && (!fc_v || c_finst[16*fs_c +: 16] < c_finst[16*fc_q +: 16])) begin
+                    fc_q <= fs_c; fc_v <= 1'b1;
+                end
+                fs <= fs + 1'b1;
+            end
         E_FREC: begin
             failed <= 1'b1; f_tick <= tick; f_lane <= lane;
             f_info <= {31'd0, c_fkind[fc_q], c_fidx[16*fc_q +: 16], c_finst[16*fc_q +: 16]};

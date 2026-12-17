@@ -65,8 +65,8 @@ strachey> set car_ns maybe
 strachey> peek nothing
 no input, output or register called 'nothing' (try: show)
 strachey> run 150 2 3
-checksum 705099e88f662fab  ticks=150 lanes=2 seed=3  cores=4  reductions=9600  cycles=89675
-  1.12 ms at 80 MHz: 267633 ticks/s
+checksum 705099e88f662fab  ticks=150 lanes=2 seed=3  cores=4  reductions=9600  cycles=89975
+  1.12 ms at 80 MHz: 266740 ticks/s
 strachey> load counter
 counter: system bcd4, 4 processes, 1 input, 4 outputs, 8 registers
   checked and placed on 4 cores in N us: [u0] [u1] [u2] [u3]
@@ -86,7 +86,7 @@ tick 10: tick=true  -> d0=0 d1=0 d2=0 d3=0
 tick 11: tick=true  -> d0=1 d1=1 d2=0 d3=0
 strachey> step 1000
 tick 1011: tick=true  -> d0=1 d1=1 d2=0 d3=1
-1000 ticks in 259000 cycles (3.23 ms)
+1000 ticks in 260000 cycles (3.25 ms)
 strachey> peek u3.d d0
   u3.d = 1
   d0 = 1
@@ -127,8 +127,8 @@ strachey> load mac_rns
 mac_rns: system mac_top, 5 processes, 3 inputs, 2 outputs, 4 registers
   checked and placed on 4 cores in N us: [w] [u] [u__mod7 u__mod13] [u__mod11]
 strachey> run 150 2 3
-checksum 58634c8364d88268  ticks=150 lanes=2 seed=3  cores=4  reductions=9600  cycles=116120
-  1.45 ms at 80 MHz: 206682 ticks/s
+checksum 58634c8364d88268  ticks=150 lanes=2 seed=3  cores=4  reductions=9600  cycles=117047
+  1.46 ms at 80 MHz: 205045 ticks/s
 strachey> !put $T/build/rns_mac.sti rnsmac
 stored rnsmac (2552 bytes)
 strachey> ls
@@ -146,15 +146,15 @@ strachey> load rnsmac
 rnsmac: system rns_mac, 5 processes, 3 inputs, 1 output, 4 registers
   checked and placed on 4 cores in N us: [mon] [c7 ref] [c11] [c13]
 strachey> run 150 2 3
-checksum bc0821cc62a7650f  ticks=150 lanes=2 seed=3  cores=4  reductions=9000  cycles=101489
-  1.26 ms at 80 MHz: 236478 ticks/s
+checksum bc0821cc62a7650f  ticks=150 lanes=2 seed=3  cores=4  reductions=9000  cycles=102918
+  1.28 ms at 80 MHz: 233195 ticks/s
 strachey> rm rnsmac
 strachey> load ring
 ring: system ring, 12 processes, 1 input, 1 output, 24 registers
   checked and placed on 4 cores in N us: [c0 c4 c8] [c1 c5 c9] [c2 c6 c10] [c3 c7 c11]
 strachey> run 2000
-checksum c79d8e9e8cbb425f  ticks=2000 lanes=1 seed=1  cores=4  reductions=576000  cycles=1324557
-  16.55 ms at 80 MHz: 120795 ticks/s
+checksum c79d8e9e8cbb425f  ticks=2000 lanes=1 seed=1  cores=4  reductions=576000  cycles=1337169
+  16.71 ms at 80 MHz: 119655 ticks/s
 # Hartmanis-Stearns at the prompt: the machine is read off the engine, minimised, and split
 strachey> load mod6
 mod6: system mod6, 1 process, 1 input, 1 output, 1 register
@@ -241,8 +241,8 @@ strachey> load m6split
 m6split: system mod6_hs, 3 processes, 1 input, 1 output, 2 registers
   checked and placed on 4 cores in N us: [o] [c2] [c1] []
 strachey> run 1000 2 1
-checksum b673b8a3f4603fc6  ticks=1000 lanes=2 seed=1  cores=4  reductions=50000  cycles=341884
-  4.27 ms at 80 MHz: 467994 ticks/s
+checksum b673b8a3f4603fc6  ticks=1000 lanes=2 seed=1  cores=4  reductions=50000  cycles=343884
+  4.29 ms at 80 MHz: 465273 ticks/s
 strachey> rm m6split
 strachey> load traffic
 traffic: system junction_sys, 1 process, 2 inputs, 2 outputs, 2 registers
@@ -314,8 +314,8 @@ strachey> load endser
 endser: system ends_hs, 3 processes, 1 input, 1 output, 2 registers
   checked and placed on 4 cores in N us: [c2] [o] [c1] []
 strachey> run 1000 2 1
-checksum c0f7ff1ca34da7d4  ticks=1000 lanes=2 seed=1  cores=4  reductions=36000  cycles=333884
-  4.17 ms at 80 MHz: 479208 ticks/s
+checksum c0f7ff1ca34da7d4  ticks=1000 lanes=2 seed=1  cores=4  reductions=36000  cycles=335884
+  4.19 ms at 80 MHz: 476354 ticks/s
 strachey> rm endser
 strachey> load mod6
 mod6: system mod6, 1 process, 1 input, 1 output, 1 register
@@ -417,8 +417,8 @@ strachey> load machs
 machs: system machines_hs, 3 processes, 3 inputs, 4 outputs, 2 registers
   checked and placed on 4 cores in N us: [o] [c1] [c2] []
 strachey> run 1000 2 1
-checksum c70847514add1610  ticks=1000 lanes=2 seed=1  cores=4  reductions=482000  cycles=1139631
-  14.24 ms at 80 MHz: 140396 ticks/s
+checksum c70847514add1610  ticks=1000 lanes=2 seed=1  cores=4  reductions=482000  cycles=1141631
+  14.27 ms at 80 MHz: 140150 ticks/s
 strachey> rm machs
 # symbolic values: the step as terms, simplified; checked against the engine on random values
 strachey> load mac

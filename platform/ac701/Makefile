@@ -2,6 +2,7 @@
 # a drive letter mapped to it (WSLDRIVE, default W: = \\wsl.localhost\<distro>).
 #   make bit       out/strachey_ac701.bit (+ utilization and timing reports), with the prompt's
 #                  firmware (firmware/build/firmware.hex) in the monitor's RAM
+#   make analyse   utilisation and worst paths after placement only (out-analyse/)
 #   make program   load it over JTAG (the board's USB-JTAG or a Platform Cable)
 # Then, with the USB-UART attached to WSL (usbipd-win) as /dev/ttyUSB0:
 #   cpp/build/strachey term /dev/ttyUSB0             the prompt
@@ -21,7 +22,11 @@ bit:
 	cp vbuild/vivado.log out/
 	@grep STRACHEY_RESULT out/vivado.log || (echo "build failed: see out/vivado.log" && false)
 
+# placement only: utilisation and the worst paths in out-analyse/ (no bitstream)
+analyse:
+	$(call VRUN,analyse.tcl,-tclargs $(NCORES) $(CLK_MHZ)) | tr -d '\r' | grep -E "STRACHEY_|ERROR|CRITICAL" ; true
+
 program:
 	$(call VRUN,program.tcl,) | tr -d '\r' | grep -E "STRACHEY_|ERROR" ; true
 
-.PHONY: bit program
+.PHONY: bit program analyse
