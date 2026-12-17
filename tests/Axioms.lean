@@ -21,3 +21,17 @@ import Strachey
 #print axioms Strachey.Repr.twos_eq
 #print axioms Strachey.Repr.rns_refine
 #print axioms Strachey.Repr.rns_7_11_13
+#print axioms Strachey.Mu.outs_seq
+#print axioms Strachey.Mu.seq_assoc
+#print axioms Strachey.Mu.lift_id_seq
+#print axioms Strachey.Mu.seq_lift_id
+#print axioms Strachey.Mu.lift_seq_lift
+#print axioms Strachey.Mu.par_seq_interchange
+#print axioms Strachey.Mu.vmap_fusion
+#print axioms Strachey.Mu.vmap_lane
+#print axioms Strachey.Mu.retime
+#print axioms Strachey.Mu.outs_delay
+#print axioms Strachey.Mu.fold_space_time
+#print axioms Strachey.Mu.row_in_time
+#print axioms Strachey.Mu.row_append
+#print axioms Strachey.Mu.col_add
