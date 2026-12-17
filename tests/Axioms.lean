@@ -48,3 +48,6 @@ import Strachey
 #print axioms Strachey.Bits.shl_desugar
 #print axioms Strachey.Bits.cat_desugar
 #print axioms Strachey.Bits.bit_desugar
+#print axioms Strachey.Elab.valAt_append
+#print axioms Strachey.Elab.build_sound
+#print axioms Strachey.Elab.elaborate_sound

@@ -8,3 +8,4 @@ public import Strachey.Repr
 public import Strachey.Mu
 public import Strachey.Mem
 public import Strachey.Bits
+public import Strachey.Elab
