@@ -17,7 +17,7 @@ Simulation can also drive the engine directly (`platform/verilator/engine_sim.cp
 | `DIVB` | dividers' quotient bits per step: 4 (radix 16), or 1–2 on a small FPGA | 4 | 4 | 1 |
 | clock | | 80 MHz | 50 MHz | 27 MHz |
 
-The tops are `platform/ac701/strachey_ac701_top.v`, `platform/de10nano/strachey_de10nano_top.v` and `platform/gowin/strachey_gowin_top.v`; `platform/verilator/Makefile` builds a model of each (`AC701`, `DE10`, `TANG`), and `tests/m6/run.sh` runs the same images and prompt session on them.
+The tops are `platform/ac701/strachey_ac701_top.v`, `platform/de10nano/strachey_de10nano_top.v` and `platform/gowin/strachey_gowin_top.v`; `platform/verilator/Makefile` builds a model of each (`AC701`, `DE10`, `TANG`), and `tests/m6/run.sh` runs the same images and prompt session on them. A fourth model, `engine_sim_big` (`BIG`: 4 cores, CA=12, HA=11, the rest as on the AC701), is for M7's translated processor. picorv32's step is 1,641 locals, which is more than HA=10's 1,024. This model has no board yet. The template descriptor's 12-bit `nlocals` limits any build to 4,095 locals a template.
 
 The host loader, `Device::load` in `cpp/src/device.cpp`, writes these tables from a `.sti` image. **Load-time adaptation** happens here, as spec §6.4 requires. The loader reads the engine's core count and table sizes, places instances on cores, and lays out the tables. The image itself is never changed.
 

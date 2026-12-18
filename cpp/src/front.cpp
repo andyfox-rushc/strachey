@@ -969,7 +969,19 @@ Type result_type(Op op, const std::vector<Type>& ts, const Type* target) {
                                  (anymod ? "; Mod[m] is a ring with no order: use val(x)" : ""));
         return tbool();
     }
-    case Op::And: case Op::Or: case Op::Xor: case Op::Not:
+    case Op::And: case Op::Or: case Op::Xor:
+        if (all(Kind::Bool)) return tbool();
+        // M7: bitwise on non-negative Int values (the carriers of Bits[n]); every executor computes
+        // these as bitwise operators, and on Bool's 0 and 1 they are the logical ones
+        need(all(Kind::Int) && ts[0].lo >= 0 && ts[1].lo >= 0,
+             "`" + name + "` needs Bool operands");   // the prototype's words: Bits reach these by &, |, xor
+        if (op == Op::And) return tint(0, std::min(ts[0].hi, ts[1].hi));
+        {
+            i64 hi = std::max(ts[0].hi, ts[1].hi), all1 = 0;
+            while (all1 < hi) all1 = all1 * 2 + 1;   // the smallest 2^k - 1 >= both
+            return tint(0, all1);
+        }
+    case Op::Not:
         need(all(Kind::Bool), "`" + name + "` needs Bool operands");
         return tbool();
     case Op::MAdd: case Op::MSub: case Op::MMul: case Op::MNeg: {
@@ -1073,11 +1085,16 @@ public:
         // cheap algebraic simplifications (all exact)
         if (op == Op::Mux && cs[0]) return *cs[0] ? args[1] : args[2];
         if (op == Op::Mux && args[1] == args[2]) return args[1];
-        if ((op == Op::And || op == Op::Or) && (cs[0] || cs[1])) {
+        if ((op == Op::And || op == Op::Or) && (cs[0] || cs[1]) && is(t, Kind::Bool)) {
             i64 c = cs[0] ? *cs[0] : *cs[1];
             int other = cs[0] ? args[1] : args[0];
             if (op == Op::And) return c ? other : cnst(tbool(), 0);
             return c ? cnst(tbool(), 1) : other;
+        }
+        if ((op == Op::And || op == Op::Or || op == Op::Xor) && (cs[0] || cs[1]) && !is(t, Kind::Bool)) {
+            i64 c = cs[0] ? *cs[0] : *cs[1];     // bitwise (M7): only 0 is simple
+            int other = cs[0] ? args[1] : args[0];
+            if (c == 0) return op == Op::And ? cnst(tint(0, 0), 0) : other;
         }
         if ((op == Op::Wrap || op == Op::Sat || op == Op::Narrow) && subtype(ty(args[0]), *target) &&
             !is(*target, Kind::Mod))
@@ -1198,16 +1215,10 @@ public:
             serr(line, "`" + op + "` needs Bits operands of one width, got " + pretty(b.ty(x)) + " and " +
                            pretty(b.ty(y)));
         int vx = b.op(Op::Val, {x}, nullptr, line), vy = b.op(Op::Val, {y}, nullptr, line);
-        int acc = -1;
-        for (int i = 0; i < n; ++i) {
-            int a = bit_of(vx, i, b, line), c = bit_of(vy, i, b, line);
-            int t = op == "&" ? b.op(Op::Min, {a, c}, nullptr, line)
-                  : op == "|" ? b.op(Op::Max, {a, c}, nullptr, line)
-                              : b.op(Op::Mod, {b.op(Op::Add, {a, c}, nullptr, line), k_(b, 2)}, nullptr, line);
-            if (i) t = b.op(Op::Mul, {t, k_(b, p2(i))}, nullptr, line);
-            acc = acc < 0 ? t : b.op(Op::Add, {acc, t}, nullptr, line);
-        }
-        return to_bits(acc, n, b, line);
+        // one bitwise node (M7; formal/Strachey/Bits.lean, and_native and friends): the operands
+        // are below 2^n, and so is the result
+        Op o = op == "&" ? Op::And : op == "|" ? Op::Or : Op::Xor;
+        return to_bits(b.op(o, {vx, vy}, nullptr, line), n, b, line);
     }
     int bnot(int x, Builder& b, int line) {
         int n = need_bits(x, b, "`~`", line);
@@ -1260,8 +1271,10 @@ public:
             if (!(0 <= l && l <= h && h < n))
                 serr(e->line, e->name + "[" + std::to_string(h) + ".." + std::to_string(l) + "]: not a slice of Bits[" +
                                   std::to_string(n) + "]");
+            if (l == 0 && h == n - 1) return x;
             int q = l ? b.op(Op::Div, {v, k_(b, p2(int(l)))}, nullptr, e->line) : v;
-            int r = b.op(Op::Mod, {q, k_(b, p2(int(h - l + 1)))}, nullptr, e->line);
+            // the low bits by the bitwise `and` (§3.1), a single-cycle operator on the engine
+            int r = h == n - 1 ? q : b.op(Op::And, {q, k_(b, p2(int(h - l + 1)) - 1)}, nullptr, e->line);
             return to_bits(r, int(h - l + 1), b, e->line);
         }
         int i = expr(e->a, sc, env);
@@ -1271,7 +1284,7 @@ public:
             serr(e->line, e->name + "[...]: the bit index has type " + pretty(it) + ", which may lie outside 0.." +
                               std::to_string(n - 1));
         auto one = [&](i64 k) {
-            return b.op(Op::Eq, {bit_of(v, int(k), b, e->line), k_(b, 1)}, nullptr, e->line);
+            return b.op(Op::Ne, {b.op(Op::And, {v, k_(b, p2(int(k)))}, nullptr, e->line), k_(b, 0)}, nullptr, e->line);
         };
         int r = one(it.hi);
         for (i64 k = it.hi - 1; k >= it.lo; --k)
@@ -1567,6 +1580,9 @@ public:
             if (e->op == ">" || e->op == ">=")
                 return b.op(e->op == ">" ? Op::Lt : Op::Le, {r, l}, nullptr, e->line);
             Op op = kBinops.at(e->op);
+            if ((op == Op::And || op == Op::Or || op == Op::Xor) &&
+                !(is(b.ty(l), Kind::Bool) && is(b.ty(r), Kind::Bool)))   // bitwise is for Bits (&, |, xor)
+                serr(e->line, "`" + e->op + "` needs Bool operands");   // as the prototype says
             if (op == Op::Add || op == Op::Sub || op == Op::Mul || op == Op::Eq || op == Op::Ne) {
                 std::tie(l, r) = unify_mod(l, r, b, e->line);
                 if (is(b.ty(l), Kind::Mod)) {

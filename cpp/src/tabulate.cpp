@@ -54,6 +54,7 @@ public:
     Tabulator(const Proc& p, const TabulateOptions& o) : p_(p), o_(o), n_(static_cast<int>(p.nodes.size())) {}
 
     Proc run(u64& budget, std::ostringstream& rep) {
+        const u64 budget0 = budget;   // given back if the process stays as it was
         supports();
         // uses: by another node, or by the root tuple
         std::vector<std::vector<int>> users(n_);
@@ -104,7 +105,13 @@ public:
         unsigned before = 0, after = 0;
         for (auto& n : p_.nodes) before += cycles(n);
         for (auto& n : r.nodes) after += cycles(n);
-        if (after >= before) return p_;   // no better as a whole (cones shared with the rest stay)
+        if (after >= before) {   // no better as a whole (cones shared with the rest stay)
+            budget = budget0;
+            rep << "proc " << p_.name << ": " << tabs.size() << " cone" << (tabs.size() == 1 ? "" : "s")
+                << " could become tables, but not with fewer cycles (about " << before << " -> " << after
+                << "): left as it is\n";
+            return p_;
+        }
         rep << "proc " << p_.name << ": " << tabs.size() << " table read" << (tabs.size() == 1 ? "" : "s") << ", "
             << count_ops(p_) << " -> " << count_ops(r) << " nodes, about " << before << " -> " << after << " cycles\n";
         for (auto& t : tabs) {

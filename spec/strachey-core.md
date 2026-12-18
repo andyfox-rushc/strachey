@@ -110,6 +110,8 @@ These are exactly the operators of Strachey 0.1, with the same typing rules and 
 * modular: `madd msub mmul mneg`;
 * conversion: `val wrap sat narrow`.
 
+**`and`, `or`, `xor` (M7).** These are bitwise on non-negative integers. On Bool's carriers 0 and 1 they are the logical operators, as in Strachey 0.1. Typing allows Bool operands (result Bool) or non-negative `Int` operands: the result is `Int[0..min(hi)]` for `and`, and `Int[0..2ᵏ−1]` for `or` and `xor`, with 2ᵏ the smallest power of two above both ranges. The surface language keeps `and`, `or` and `xor` for Bool. The front end uses the bitwise form for `Bits[n]`'s `&`, `|` and `xor`, one node each instead of a sum over the bits. Lean proves both readings: `Bits.and_native` and `Bits.and_bool`, and the same for `or` and `xor`. Images made before M7 use these operators on Bool only, so their meaning is unchanged.
+
 `narrow` is the only partial operator. Each use is a proof obligation (spec 0.1 §5.4). One table, shared by all executors: the C++ reducer, the Lean definitions and the engine's ALU are each tested against it.
 
 ## 4. Meaning

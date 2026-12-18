@@ -14,10 +14,15 @@
 //                                             asserts and narrow obligations, by Z3 (M2)
 //   strachey sg       x.sg                    parse and re-print SG
 //   strachey repr     x.strachey [--top T]    representations and widths (declared or chosen)
+//   strachey verilog  a.v ... --top T [-o x.strachey] [--harness tb.cpp]
+//                                             an HDL design, through Yosys, as Strachey source (M7)
 //
 // Run options: --ticks N --lanes N --seed N --threads N --check --trace N
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <unistd.h>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -26,6 +31,7 @@
 
 #include "strachey/decompose.hpp"
 #include "strachey/encode.hpp"
+#include "strachey/hdl.hpp"
 #include "strachey/tabulate.hpp"
 #include "strachey/device.hpp"
 #include "strachey/image.hpp"
@@ -50,6 +56,8 @@ int usage() {
                  "       strachey run x.sti [--ticks N] [--lanes N] [--seed N] [--threads N|auto] [--check] [--trace N]\n"
                  "       strachey run x.sti --device PATH [--baud B] [--ticks N] [--lanes N] [--seed N]\n"
                  "       strachey prove x.sti [--bmc K] [--induction K] [--timeout S] [--emit FILE] [--z3 PATH]\n"
+                 "       strachey verilog|vhdl a.v ... --top T [-P name=value] [--tie input=value] [-o x.strachey]\n"
+                 "                [--harness tb.cpp] [--json netlist.json] [--yosys PATH]\n"
                  "       strachey repl\n"
                  "       strachey term PATH [--baud B]\n"
                  "       strachey put x.sti --device PATH [--name N] [--baud B]\n"
@@ -206,6 +214,59 @@ int main(int argc, char** argv) {
                 f << text;
                 std::fprintf(stderr, "%s", r.certificate.c_str());
                 std::fprintf(stderr, "wrote %s\n", out.c_str());
+            }
+        } else if (cmd == "verilog" || cmd == "vhdl") {
+            std::vector<std::string> files{file};
+            std::map<std::string, std::string> params;
+            hdl::Options o;
+            std::string out, tb, json, yosys = std::getenv("STRACHEY_YOSYS") ? std::getenv("STRACHEY_YOSYS") : "yosys";
+            for (int i = 3; i < argc; ++i) {
+                std::string a = argv[i];
+                auto kv = [&](const std::string& t) {
+                    auto eq = t.find('=');
+                    if (eq == std::string::npos) throw Error(a + " " + t + ": expected name=value");
+                    return std::make_pair(t.substr(0, eq), t.substr(eq + 1));
+                };
+                if (a[0] != '-') { files.push_back(a); continue; }
+                if (i + 1 >= argc) return usage();
+                if (a == "-P") { auto [k, v] = kv(argv[++i]); params[k] = v; }
+                else if (a == "--tie") { auto [k, v] = kv(argv[++i]); o.tie[k] = std::stoll(v, nullptr, 0); }
+                else if (a == "-o") out = argv[++i];
+                else if (a == "--harness") tb = argv[++i];
+                else if (a == "--json") json = argv[++i];
+                else if (a == "--yosys") yosys = argv[++i];
+                else if (a == "--name") o.name = argv[++i];
+                else return usage();
+            }
+            if (g_top.empty()) throw Error(cmd + ": --top names the top module");
+            if (json.empty()) {   // run Yosys
+                json = (std::filesystem::temp_directory_path() / ("strachey_hdl_" + std::to_string(::getpid()) + ".json")).string();
+                std::string script = hdl::yosys_script(files, g_top, params, json, cmd == "vhdl");
+                std::string log = json + ".log";
+                std::string call = yosys + " -q -l " + log + " -p '" + script + "' > /dev/null 2>&1";
+                if (std::system(call.c_str()) != 0) {
+                    std::ifstream lf(log);
+                    std::string tail((std::istreambuf_iterator<char>(lf)), std::istreambuf_iterator<char>());
+                    if (tail.size() > 3000) tail = tail.substr(tail.size() - 3000);
+                    throw Error("yosys failed:\n" + tail);
+                }
+                std::filesystem::remove(log);
+            }
+            std::ifstream jf(json);
+            if (!jf) throw Error("cannot read " + json);
+            std::string jtext((std::istreambuf_iterator<char>(jf)), std::istreambuf_iterator<char>());
+            hdl::Translation t = hdl::translate(jtext, g_top, o);
+            std::fprintf(stderr, "%s\n", t.report.c_str());
+            if (out.empty()) std::cout << t.source;
+            else {
+                std::ofstream f(out);
+                f << t.source;
+                std::fprintf(stderr, "wrote %s\n", out.c_str());
+            }
+            if (!tb.empty()) {
+                std::ofstream f(tb);
+                f << hdl::harness(t, g_top);
+                std::fprintf(stderr, "wrote %s (Verilator harness for the original RTL)\n", tb.c_str());
             }
         } else if (cmd == "encode") {
             EncodeOptions o;

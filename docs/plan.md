@@ -256,6 +256,24 @@ One design carries everything: the `Mod[1001]` multiply–accumulate, written on
 ### M7: HDL front end
 - Verilog through Yosys (`proc; opt; write_json`) and VHDL through ghdl-yosys-plugin → FCore with `Bits[n]`, then range recovery and re-representation (abstract or symbolic).
 - **Accept:** a small open-source core translated, decomposed and run on host and FPGA, co-simulated against Verilator on the original RTL.
+- **Status (2026-12-17): in progress.** picorv32 is translated and co-simulated; the run on a board, the decomposition and the range recovery are still to do.
+  - *Bitwise `and`, `or`, `xor` (a change to the core).* In the image these operators are now bitwise on non-negative integers. On Bool's 0 and 1 they are the logical operators as before, so existing images keep their meaning. The host, the engine RTL and the firmware already computed `x & y`; only the Lean semantics changed. Lean proves both readings (`Bits.and_native`, `and_bool`, and the same for `or` and `xor`), and the SMT encoding uses bit-vectors for them. `Bits[n]`'s `&`, `|` and `xor` are now one node each instead of a sum over the bits: `examples/bits.strachey` goes from 305 nodes to 97 with the same checksum. Bit selects and slices use `and` in place of `mod`, which the engine computes in its divider.
+  - *The translator* (`cpp/src/hdl.cpp`; `strachey verilog a.v ... --top T`, or `strachey vhdl` through ghdl-yosys-plugin). Yosys reads the design and flattens it to word-level cells (`proc; flatten; memory_collect; async2sync; dffunmap`), and the translator reads its JSON netlist. Each flip-flop becomes a `reg`, each memory a `mem` with its initial contents, and each cell a `let` over `Bits[n]`, in dependency order, with a system `top` around the process. The one clock becomes the tick. Asynchronous resets become levels (`async2sync`), as on the hardware. A 1-bit cell is kept as a Bool as well as a `Bits[1]`, and a repeated bit (a sign extension) becomes one `if`. Writes to one memory word in one tick are merged: byte enables written as separate statements fold into one another wherever their addresses are equal, as Verilog requires. The translator refuses latches, a second clock, falling edges and signals wider than 48 bits, each with a message. `-P name=value` sets parameters, and `--tie input=value` holds an input constant.
+  - *Co-simulation.* `--harness tb.cpp` writes a Verilator testbench for the **original** RTL. It uses the executors' stimulus and checksum (spec §4.4), so it prints the same line as `strachey run` on the translation. Before tick 0 each input holds the complement of its first value, so that a reset asserted at tick 0 takes effect in Verilator as it does in the translation.
+  - *Results* (`make m7`, `tests/m7/run.sh`):
+
+    | design | cells | registers, memories | nodes | checked against the original RTL |
+    |---|---|---|---|---|
+    | `probe.v`: every cell kind, an asynchronous reset, a byte-enable memory | 29 | 20 bits; 16 × 16 | 225 | 6 seeds × 4 lanes × 2,000 cycles |
+    | `count.vhd` (VHDL): a counter, a signed compare, a register file | 8 | 8 bits; 4 × 8 | 28 | 3 seeds × 3 lanes × 2,000 cycles, against GHDL's own synthesis |
+    | `pico_soc.v`: picorv32 running a C program from its RAM, with random wait states | 515 | 507 bits; RAM 1,024 × 32, registers 32 × 32 | 1,641 | 3 seeds × 2 lanes × 20,000 cycles |
+
+    The translations also give the host's checksum on the Lean oracle and on the engine RTL. picorv32 needs an engine with a larger code store and local heap (`engine_sim_big`: CA=12, HA=11; simulation only). The AC701's build refuses it at load time: 1,641 locals against 1,024. On one engine core it runs at about 35,000 cycles/s at 100 MHz, the host about 31,000, and Verilator on the original about 3 million. The program runs: the output register changes, and the core never traps. On the probe, `--encode --tabulate` keeps the checksum. On picorv32, tabulation finds cones but none that saves cycles, because its logic is over 32-bit words.
+  - *Not yet done.*
+    - A run on a board: the AC701 build needs HA=11 and CA=12, or a process split in two.
+    - Splitting a large process across instances, which would also put a processor on several cores.
+    - Range recovery and re-representation of the translated words.
+    - Several clock domains.
 
 ### Later stages (after M7, by decision)
 - **The fast processor array**, after a patent freedom-to-operate review. It starts from the Strachey 0.1 overlay and the same images: load-time scheduling onto PEs keeps them portable.

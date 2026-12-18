@@ -55,6 +55,12 @@ import Strachey
 #print axioms Strachey.Bits.shr_desugar
 #print axioms Strachey.Bits.shl_desugar
 #print axioms Strachey.Bits.cat_desugar
+#print axioms Strachey.Bits.and_native
+#print axioms Strachey.Bits.or_native
+#print axioms Strachey.Bits.xor_native
+#print axioms Strachey.Bits.and_bool
+#print axioms Strachey.Bits.or_bool
+#print axioms Strachey.Bits.xor_bool
 #print axioms Strachey.Bits.bit_desugar
 #print axioms Strachey.Elab.valAt_append
 #print axioms Strachey.Elab.build_sound

@@ -18,6 +18,9 @@ AC701  := -GNCORES=4 -GCA=11 -GRA=11 -GJA=11 -GSA=11 -GOA=10 -GHA=10 -GAA=8 -GTA
 # DE10-Nano's full system, and the Tang Primer 20K's engine (no room for the monitor's RAM)
 DE10   := -GNCORES=1 -GCA=11 -GRA=11 -GJA=11 -GSA=11 -GOA=10 -GHA=10 -GAA=8 -GTA=8 -GXA=8 -GNBG=2 -GCLK_HZ=50000000 -GRAM_WORDS=65536
 TANG   := -GNCORES=1 -GCA=9 -GRA=9 -GJA=9 -GSA=9 -GOA=8 -GHA=8 -GAA=6 -GTA=6 -GXA=5 -GNBG=1 -GDIVB=1
+# M7: a larger code store and local heap, for a translated processor (tests/m7's picorv32 is one
+# step of about 1,650 nodes); simulation only for now
+BIG    := -GNCORES=4 -GCA=12 -GHA=11
 LIB    := $(ROOT)/cpp/build/libstrachey.a
 VFLAGS := -O3 --x-assign fast --x-initial fast -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
           -I$(RTL)/engine --cc --exe --build -j 4
@@ -61,6 +64,13 @@ $(BUILD)/engine_sim_tang20k: engine_sim.cpp $(ENGINE) $(LIB) $(RTL)/engine/strac
 	  -MAKEFLAGS "CFG_CXXFLAGS_STD_NEWEST=-std=c++20 OBJCACHE=" \
 	  -CFLAGS "$(CFLAGS)" -LDFLAGS "$(LIB) -pthread" -o engine_sim $(ENGINE) $(abspath engine_sim.cpp)
 	cp $(BUILD)/obj_tang20k/engine_sim $@
+
+$(BUILD)/engine_sim_big: engine_sim.cpp $(ENGINE) $(LIB) $(RTL)/engine/strachey_engine_defs.vh
+	rm -f $(BUILD)/obj_big/engine_sim
+	verilator $(VFLAGS) $(BIG) --top-module strachey_engine --Mdir $(BUILD)/obj_big \
+	  -MAKEFLAGS "CFG_CXXFLAGS_STD_NEWEST=-std=c++20 OBJCACHE=" \
+	  -CFLAGS "$(CFLAGS)" -LDFLAGS "$(LIB) -pthread" -o engine_sim $(ENGINE) $(abspath engine_sim.cpp)
+	cp $(BUILD)/obj_big/engine_sim $@
 
 boards: $(BUILD)/uart_sim_de10nano $(BUILD)/engine_sim_tang20k
 

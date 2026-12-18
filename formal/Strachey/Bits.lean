@@ -8,6 +8,7 @@ public import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 public import Mathlib.Algebra.Order.BigOperators.Group.Finset
 public import Mathlib.Algebra.BigOperators.Ring.Finset
 public import Mathlib.Tactic.Ring
+public import Strachey.Sti
 
 /-!
 # `Bits[n]` (M3): the desugaring of the bit operators is exact
@@ -15,8 +16,10 @@ public import Mathlib.Tactic.Ring
 `Bits[n]` is `Mod[2ⁿ]`. The C++ front end turns each bit operator into exact integer
 arithmetic that every executor already has:
 
-* `x & y`, `x | y`, `x xor y`: bit `i` of an operand is `x / 2ⁱ % 2`; the bits are combined
-  with `min`, `max` and `(a + b) % 2`, scaled by `2ⁱ`, summed, and wrapped into `Bits[n]`;
+* `x & y`, `x | y`, `x xor y`: since M7, one `and`, `or` or `xor` node, which every executor
+  computes bitwise on non-negative values (`and_native` and friends below). Before M7 they were
+  desugared bit by bit: bit `i` of an operand is `x / 2ⁱ % 2`, the bits were combined with
+  `min`, `max` and `(a + b) % 2`, scaled by `2ⁱ` and summed (`and_desugar` and friends);
 * `x >> k` is `x / 2ᵏ`; `x << k` is `(x % 2ⁿ⁻ᵏ) · 2ᵏ` (the low bits first, so that no
   intermediate value exceeds `2ⁿ`); `cat(x, y)` is `x · 2ᵐ + y`.
 
@@ -105,6 +108,37 @@ theorem cat_desugar (x y m : ℕ) (hy : y < 2 ^ m) : x * 2 ^ m + y = (x <<< m) |
 /-- A bit select: bit `i` of `x` is set exactly when `x / 2ⁱ % 2 = 1`. -/
 theorem bit_desugar (x i : ℕ) : bitAt x i = 1 ↔ x.testBit i = true := by
   rw [bitAt, Nat.testBit_eq_decide_div_mod_eq, decide_eq_true_iff]
+
+/-! ### Native bitwise operators (M7)
+
+The image's `and`, `or` and `xor` are bitwise on non-negative operands (`Sti.apply`). On the
+carriers of `Bits[n]` (values below `2ⁿ`) one node is therefore the HDL operator exactly, with
+no reduction needed; on Bool's carriers 0 and 1 it is the logical operator, as before. -/
+
+theorem and_native (t : Sti.Ty) (n x y : ℕ) (hy : y < 2 ^ n) :
+    Sti.apply .and t x y 0 = (((x &&& y) % 2 ^ n : ℕ) : ℤ) := by
+  rw [Nat.mod_eq_of_lt (Nat.and_lt_two_pow x hy)]; rfl
+
+theorem or_native (t : Sti.Ty) (n x y : ℕ) (hx : x < 2 ^ n) (hy : y < 2 ^ n) :
+    Sti.apply .or t x y 0 = (((x ||| y) % 2 ^ n : ℕ) : ℤ) := by
+  rw [Nat.mod_eq_of_lt (Nat.or_lt_two_pow hx hy)]; rfl
+
+theorem xor_native (t : Sti.Ty) (n x y : ℕ) (hx : x < 2 ^ n) (hy : y < 2 ^ n) :
+    Sti.apply .xor t x y 0 = (((x ^^^ y) % 2 ^ n : ℕ) : ℤ) := by
+  rw [Nat.mod_eq_of_lt (Nat.xor_lt_two_pow hx hy)]; rfl
+
+/-- On Bool's carriers the bitwise operators are the logical ones the image had before M7. -/
+theorem and_bool (t : Sti.Ty) (a b : Bool) :
+    Sti.apply .and t (Sti.b2i a) (Sti.b2i b) 0 = Sti.b2i (a && b) := by
+  cases a <;> cases b <;> rfl
+
+theorem or_bool (t : Sti.Ty) (a b : Bool) :
+    Sti.apply .or t (Sti.b2i a) (Sti.b2i b) 0 = Sti.b2i (a || b) := by
+  cases a <;> cases b <;> rfl
+
+theorem xor_bool (t : Sti.Ty) (a b : Bool) :
+    Sti.apply .xor t (Sti.b2i a) (Sti.b2i b) 0 = Sti.b2i (a != b) := by
+  cases a <;> cases b <;> rfl
 
 end Strachey.Bits
 

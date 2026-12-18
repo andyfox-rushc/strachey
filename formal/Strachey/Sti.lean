@@ -78,9 +78,9 @@ def apply (op : Op) (t : Ty) (x y z : Int) : Int :=
   | .ne => b2i (x != y)
   | .lt => b2i (decide (x < y))
   | .le => b2i (decide (x ≤ y))
-  | .and => b2i (x != 0 && y != 0)
-  | .or => b2i (x != 0 || y != 0)
-  | .xor => b2i ((x != 0) != (y != 0))
+  | .and => Int.ofNat (x.toNat &&& y.toNat)   -- bitwise; typing (F1) makes the operands Bool
+  | .or => Int.ofNat (x.toNat ||| y.toNat)    -- or non-negative Int, so 0/1 gives the logical
+  | .xor => Int.ofNat (x.toNat ^^^ y.toNat)   -- operator (`and_bool` and friends, Image.lean)
   | .madd => madd (t.hi + 1) x y
   | .msub => msub (t.hi + 1) x y
   | .mmul => x * y % (t.hi + 1)

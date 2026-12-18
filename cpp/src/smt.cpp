@@ -79,7 +79,14 @@ void define_template(std::ostringstream& o, const Image& im, u32 tid, const Proc
         case Op::And:
         case Op::Or:
         case Op::Xor: {
-            if (t.kind != Kind::Bool) throw Error("smt: bitwise operators on integers are not supported");
+            if (t.kind != Kind::Bool) {   // bitwise on non-negative values (M7), through bit-vectors:
+                int w = 1;                // the result's range 0..2^w-1 holds both operands for or and
+                while (w < 62 && (i64(1) << w) <= t.hi) ++w;   // xor, and the narrower one for and
+                const char* f = op == Op::And ? "bvand" : op == Op::Or ? "bvor" : "bvxor";
+                std::string iw = "(_ int2bv " + std::to_string(w) + ")";
+                e = std::string("(bv2nat (") + f + " (" + iw + " " + x + ") (" + iw + " " + y + ")))";
+                break;
+            }
             std::string c = op == Op::And ? "(and (= " + x + " 1) (= " + y + " 1))"
                           : op == Op::Or  ? "(or (= " + x + " 1) (= " + y + " 1))"
                                           : "(not (= " + x + " " + y + "))";

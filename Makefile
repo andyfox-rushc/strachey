@@ -20,7 +20,7 @@ SHELL := /bin/bash
 
 LAKE ?= $(HOME)/.elan/bin/lake
 
-check: formal proto m1 m2 m3 m4 m5 m6
+check: formal proto m1 m2 m3 m4 m5 m6 m7
 
 formal:
 	cd formal && $(LAKE) build 2>&1 | grep -E 'error|warning|Build completed'; test $${PIPESTATUS[0]} -eq 0
@@ -50,6 +50,10 @@ m6: cpp verilator
 	$(MAKE) -s -C platform/verilator boards
 	tests/m6/run.sh
 
+m7: cpp verilator oracle
+	$(MAKE) -s -C platform/verilator build/engine_sim_big
+	tests/m7/run.sh
+
 m5: cpp verilator oracle
 	tests/m5/tables.sh
 	tests/m5/tabulate.sh
@@ -74,4 +78,4 @@ gowin: cpp
 ac701:
 	$(MAKE) -C platform/ac701 bit
 
-.PHONY: m3 m4 m5 m6 check formal proto cpp oracle verilator m1 m2 gowin ac701
+.PHONY: m3 m4 m5 m6 m7 check formal proto cpp oracle verilator m1 m2 gowin ac701

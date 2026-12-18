@@ -212,7 +212,7 @@ def build(out):
     TW = A4[0] - 40 * mm
     s = []
     s.append(P("Strachey: interpreting hardware designs on an FPGA", h1))
-    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  progress to M6, as of 17 December 2026", sub))
+    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  progress to M7, as of 17 December 2026", sub))
 
     s.append(P("The language is named <b>Strachey</b>, after Christopher Strachey (1916–1975), the English "
                "computer scientist who, with Dana Scott, founded denotational semantics: the idea that a program "
@@ -244,7 +244,9 @@ def build(out):
                "load-time sizing: small tables are an engine primitive, logic is decomposed into tables "
                "(Ashenhurst\u2013Curtis) and state codes are chosen by minimisation, each result proved equal to its "
                "original. M6 has platform layers for a DE10-Nano (Altera) and a Tang Primer 20K (Gowin), checked in "
-               "simulation; their bitstreams are not yet built. M7, the Verilog front end, is next. Details are at the end.", callout))
+               "simulation; their bitstreams are not yet built. M7, the HDL front end, is in progress: picorv32, a RISC-V "
+               "core in Verilog, translated into Strachey gives the original RTL\u2019s checksums on the host, the Lean "
+               "oracle and the engine. Details are at the end.", callout))
 
     s.append(P("Why", h2))
     s.append(table([
@@ -665,8 +667,17 @@ def build(out):
          "The Tang runs 17 of 23; the others are refused at load time as too large, never answered wrongly. "
          "<i>Still to do:</i> bitstreams. The Tang\u2019s chip is too small for one 64-bit core, and the open-source "
          "Cyclone V router did not finish."],
-        ["M7 HDL front end", "<b>Next.</b> Verilog through Yosys into Strachey source with <font name='Mono'>Bits[n]</font>, "
-         "co-simulated against Verilator on the original RTL."],
+        ["M7 HDL front end", "<b>In progress.</b> <font name='Mono'>strachey verilog</font> (and "
+         "<font name='Mono'>vhdl</font>) reads a design through Yosys and writes Strachey source over "
+         "<font name='Mono'>Bits[n]</font>. Each flip-flop becomes a register and each memory a memory; the clock "
+         "becomes the tick. A generated Verilator testbench drives the <i>original</i> RTL with the executors\u2019 "
+         "stimulus and checksum. picorv32 running a C program becomes one process of 1,641 nodes. Over 120,000 "
+         "cycles its checksums equal the original\u2019s, and the Lean oracle and the engine RTL agree. To make this "
+         "practical, the core\u2019s <font name='Mono'>and</font>, <font name='Mono'>or</font> and "
+         "<font name='Mono'>xor</font> became bitwise on non-negative integers, with Lean proofs; "
+         "<font name='Mono'>Bits</font> logic is then one node per operator. "
+         "<i>Still to do:</i> a board run (it needs a larger local heap than the AC701 build has), "
+         "splitting a large process across cores, and range recovery."],
     ], [TW * 0.24, TW * 0.76]))
 
     s.append(KeepTogether([P("M4 benchmark: ticks per second", h3),
@@ -677,14 +688,15 @@ def build(out):
             ["fir (8)", "5,882,353", "206,000", "844,581", "844,581", "844,581"],
             ["traffic (32)", "1,652,893", "96,000", "1,011,807", "1,011,807", "1,011,807"],
             ["fifo (22)", "1,769,912", "21,000", "588,644", "597,184", "597,184"],
-            ["bits (304)", "201,816", "12,500", "57,055", "57,055", "57,055"],
+            ["bits (304)\u2020", "201,816", "12,500", "57,055", "57,055", "57,055"],
             ["histogram (56)", "727,273", "\u2014", "213,235", "370,531", "370,563"],
         ], [TW * 0.22, TW * 0.16, TW * 0.17, TW * 0.15, TW * 0.15, TW * 0.15]),
         Spacer(1, 5),
         P("<font name='Mono'>tests/m4/bench.sh 1 4 8</font>. The engine\u2019s figures are exact cycle counts from the "
           "Verilator model at 80 MHz, which M1\u2019s board run matched to the cycle; every run checks its checksum "
           "against the host\u2019s. The host\u2019s figures vary by 10\u201325% between runs on a shared machine. fifo is "
-          "measured with its memories in block RAM (165 nodes a tick before). Only "
+          "measured with its memories in block RAM (165 nodes a tick before). \u2020 Measured before M7 made "
+          "<font name='Mono'>Bits</font> logic bitwise; bits is now 97 nodes a tick. Only "
           "ring64 has enough independent instances to use many cores; the small designs are bound by the cost of "
           "starting each job. The full table is in "
           "<font name='Mono'>docs/plan.md</font>.", small)]))
@@ -710,7 +722,7 @@ def build(out):
     def footer(canv, doc_):
         canv.saveState()
         canv.setFont("Sans", 7.5); canv.setFillColor(MUTED)
-        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M6, 17 December 2026)")
+        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M7, 17 December 2026)")
         canv.drawRightString(A4[0] - 20 * mm, 10 * mm, f"{doc_.page}")
         canv.restoreState()
 
