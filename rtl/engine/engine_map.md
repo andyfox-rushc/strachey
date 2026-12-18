@@ -21,6 +21,8 @@ The tops are `platform/ac701/strachey_ac701_top.v`, `platform/de10nano/strachey_
 
 **Splitting (M7).** A process whose step has more locals than 2^HA, or more arguments than 2^AA, is split by the loader (`cpp/src/split.cpp`). Each piece computes some of the registers and reads the others' registers through registered links, so the outputs are unchanged. `--pieces K` (`strachey run --device`, `engine_sim`) asks for up to K pieces, to use K cores. Shared logic is duplicated, so the loader asks for fewer pieces while the code store overflows. picorv32 (1,641 locals) runs on the AC701's engine in 2 pieces, or in 3 on 3 cores.
 
+**Vivado and the shared code store.** `strachey_codebank` (CODE, ROOT and the type tables, one copy for two cores) carries `keep_hierarchy`, and `keep` on its address muxes. Without them Vivado 2025.2, optimising across the module boundary, dropped the loader's address from the ROOT port's mux, so on the AC701 an image's root tuples were stored at the wrong words. Every simulation of the RTL was right; the fault was found by simulating the synthesised netlist with traffic recorded on the board (2026-12-18). Every AC701 bitstream since M4 had it. The Tang Primer 20K's Yosys netlist is already simulated this way (`make -C platform/gowin netsim`, one of M1's executors); the DE10-Nano's is not yet.
+
 The host loader, `Device::load` in `cpp/src/device.cpp`, writes these tables from a `.sti` image. **Load-time adaptation** happens here, as spec §6.4 requires. The loader reads the engine's core count and table sizes, places instances on cores, and lays out the tables. The image itself is never changed.
 
 Address bits 25:22 select a region. The offset is bits 21:0.

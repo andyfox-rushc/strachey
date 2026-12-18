@@ -9,6 +9,11 @@
 // The read ports behave exactly as the core's own memories did: a registered address, data
 // the next cycle, and for CODE and the type tables an enable that freezes the output while the
 // core's pipeline stalls.
+// keep_hierarchy and keep: Vivado 2025.2, optimising across this module's boundary, dropped the
+// loader's address from the ROOT port's mux (the address became core A's read address alone),
+// so a loaded image's root tuples landed at the wrong words on the AC701 while every simulation
+// of the RTL was right. Found by simulating the synthesised netlist (M7, docs/plan.md).
+(* keep_hierarchy = "yes" *)
 module strachey_codebank #(
     parameter CA = 12, parameter RA = 12, parameter TA = 8
 ) (
@@ -42,9 +47,9 @@ module strachey_codebank #(
     wire w_root = we && wsel == 3'd2;
     wire w_t    = we && (wsel == 3'd3 || wsel == 3'd4 || wsel == 3'd5);
     // port A: the loader's address while it writes, else core A's
-    wire [CA-1:0] ca = w_code ? waddr[CA+1:2] : a_cra;
-    wire [RA-1:0] ra = w_root ? waddr[RA-1:0] : a_rra;
-    wire [TA-1:0] ta = w_t    ? waddr[TA-1:0] : a_tra;
+    (* keep = "true" *) wire [CA-1:0] ca = w_code ? waddr[CA+1:2] : a_cra;
+    (* keep = "true" *) wire [RA-1:0] ra = w_root ? waddr[RA-1:0] : a_rra;
+    (* keep = "true" *) wire [TA-1:0] ta = w_t    ? waddr[TA-1:0] : a_tra;
 
     always @(posedge clk) begin
         if (w_code && waddr[1:0] == 2'd0) code0[ca] <= wdata;

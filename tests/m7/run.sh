@@ -15,6 +15,7 @@
 #                the result is checked against the original RTL and its obligations proved by Z3
 #   ranges_fuzz  random processes in a translated design's style, through --ranges and split
 #
+# STRACHEY_DEVICE (e.g. /dev/ttyUSB0): picorv32 also runs on the AC701 itself.
 # Yosys: STRACHEY_YOSYS, else ~/tools/oss-cad-suite's, else the PATH's. The RISC-V program is
 # prebuilt (pico_prog.vh, by mkprog.sh), so no RISC-V toolchain is needed here.
 set -euo pipefail
@@ -107,6 +108,14 @@ also pico "$SIM/engine_sim_ac701" "engine RTL (AC701, split by the loader)" --ti
 also pico "$SIM/engine_sim_ac701" "engine RTL (AC701, --pieces 4)" --ticks 2000 --lanes 1 --seed 6 --pieces 4
 also pico "$SIM/engine_sim_ac701l" "engine RTL (AC701 large build, whole)" --ticks 2000 --lanes 1 --seed 6
 also pico "$SIM/engine_sim_ac701l" "engine RTL (AC701 large build, --pieces 4)" --ticks 2000 --lanes 1 --seed 6 --pieces 4
+# on the board itself, if STRACHEY_DEVICE names its serial port (either AC701 bitstream: the
+# loader splits the step to fit, and --pieces 4 asks for one piece a core)
+if [ -n "${STRACHEY_DEVICE:-}" ]; then
+    printf '%s\n' '#!/bin/sh' 'sti=$1; shift' "exec \"$B\" run \"\$sti\" --device \"$STRACHEY_DEVICE\" \"\$@\"" > "$T/board"
+    chmod +x "$T/board"
+    also pico "$T/board" "the AC701 ($STRACHEY_DEVICE)" --ticks 20000 --lanes 2 --seed 6
+    also pico "$T/board" "the AC701 ($STRACHEY_DEVICE)" --ticks 20000 --lanes 2 --seed 7 --pieces 4
+fi
 pl=$("$SIM/engine_sim_ac701" "$T/pico.sti" --ticks 1 --placement --pieces 4 2>&1 | head -1)
 printf '  pico on the AC701, --pieces 4: %s\n' "$pl"
 # split as an image (strachey split): an ordinary image, on the host and the Lean oracle

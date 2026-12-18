@@ -212,7 +212,7 @@ def build(out):
     TW = A4[0] - 40 * mm
     s = []
     s.append(P("Strachey: interpreting hardware designs on an FPGA", h1))
-    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  progress to M7, as of 17 December 2026", sub))
+    s.append(P("A summary of the idea  ·  agreed 16 December 2026  ·  progress to M7, as of 18 December 2026", sub))
 
     s.append(P("The language is named <b>Strachey</b>, after Christopher Strachey (1916–1975), the English "
                "computer scientist who, with Dana Scott, founded denotational semantics: the idea that a program "
@@ -235,7 +235,7 @@ def build(out):
         "only a thin platform layer differs between FPGAs, and moving a design to another FPGA needs no "
         "recompilation and no vendor tools."))
 
-    s.append(P("<b>Where it stands (17 December 2026).</b> Milestones M0\u2013M3 are done: the core semantics and "
+    s.append(P("<b>Where it stands (18 December 2026).</b> Milestones M0\u2013M3 are done: the core semantics and "
                "portable image, the Lean proofs, the C++ host and front end, the graph-reduction engine on the AC701, "
                "and the prompt on the FPGA, where machines are entered symbolically and decomposed with Lean "
                "certificates. One compiled image gives the same checksum on the host, the Lean oracle, the engine "
@@ -246,8 +246,8 @@ def build(out):
                "original. M6 has platform layers for a DE10-Nano (Altera) and a Tang Primer 20K (Gowin), checked in "
                "simulation; their bitstreams are not yet built. M7, the HDL front end, is in progress: picorv32, a RISC-V "
                "core in Verilog, translated into Strachey gives the original RTL\u2019s checksums on the host, the Lean "
-               "oracle and the engine; split into pieces, it runs on the AC701\u2019s engine and on several of its "
-               "cores, and range recovery narrows its registers with proved obligations. Details are at the end.", callout))
+               "oracle, the engine and the AC701 itself, whole or split into pieces across its cores, and range recovery "
+               "narrows its registers with proved obligations. Details are at the end.", callout))
 
     s.append(P("Why", h2))
     s.append(table([
@@ -605,7 +605,7 @@ def build(out):
                "<font name='Mono'>docs/plan.md</font>.", body))
 
     s.append(P("Progress so far", h2))
-    s.append(P("The plan (<font name='Mono'>docs/plan.md</font>) has milestones M0–M7. Status on 17 December 2026:", body))
+    s.append(P("The plan (<font name='Mono'>docs/plan.md</font>) has milestones M0–M7. Status on 18 December 2026:", body))
     s.append(table([
         ["Milestone", "Status"],
         ["M0 foundations",
@@ -636,7 +636,7 @@ def build(out):
          "representation (<font name='Mono'>as twos</font>, <font name='Mono'>as rns(7,11,13)</font>, \u2026; "
          "residues are realised by the proved decomposition), and designs can be written with \u03bcFP "
          "combinators (<font name='Mono'>row</font>, <font name='Mono'>map</font>, <font name='Mono'>loop</font>, "
-         "\u2026) whose laws Z3 checks on instances. <i>Still to do:</i> a board run of the M3 examples."],
+         "\u2026) whose laws Z3 checks on instances. <i>Still to do:</i> a board run of the <font name='Mono'>repr</font> and <font name='Mono'>mufp</font> examples (the others now run on the board)."],
         ["M4 parallel performance",
          "<b>In progress.</b> The Lean semantics evaluates a template\u2019s locals in order, so the new core streams them "
          "through a six-stage pipeline with forwarding, about one node a cycle. A radix-16 divider, shared code tables and "
@@ -679,11 +679,13 @@ def build(out):
          "<font name='Mono'>Bits</font> logic is then one node per operator. "
          "<b>Splitting:</b> the loader splits a process too large for the engine into pieces, each computing "
          "some registers and reading the others\u2019 through registered links, so no output changes. picorv32 runs "
-         "on the AC701\u2019s sizes in 2 pieces, or in 3 on 3 cores at 2\u00d7 one core\u2019s speed (simulated). "
+         "on the AC701 board in 2 pieces, or in 3 or 4 on as many cores at 2\u00d7 one core\u2019s speed (54,600 cycles/s). "
          "<b>Range recovery:</b> an abstract interpretation finds each register\u2019s values; registers are "
          "narrowed, a one-hot state becomes an enum, and constants fold (1,641 \u2192 1,599 nodes), each new "
          "type a <font name='Mono'>narrow</font> obligation that Z3 proves. "
-         "<i>Still to do:</i> the run on the board itself, and several clock domains."],
+         "The first board run found a Vivado fault in every AC701 build since M4 (a RAM port\u2019s load address "
+         "optimised away), found by simulating the synthesised netlist and now fenced off. "
+         "<i>Still to do:</i> several clock domains."],
     ], [TW * 0.24, TW * 0.76]))
 
     s.append(KeepTogether([P("M4 benchmark: ticks per second", h3),
@@ -728,7 +730,7 @@ def build(out):
     def footer(canv, doc_):
         canv.saveState()
         canv.setFont("Sans", 7.5); canv.setFillColor(MUTED)
-        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M7, 17 December 2026)")
+        canv.drawString(20 * mm, 10 * mm, "Strachey: interpreting hardware designs on an FPGA (summary of the idea, agreed; progress to M7, 18 December 2026)")
         canv.drawRightString(A4[0] - 20 * mm, 10 * mm, f"{doc_.page}")
         canv.restoreState()
 

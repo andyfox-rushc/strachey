@@ -115,6 +115,11 @@ module strachey_core #(
         if (st_we) st[st_wa] <= st_wd;
     end
 
+    // the job state (declared here: the state copy's read port below depends on it)
+    localparam [3:0] C_IDLE = 0, C_NJ0 = 1, C_NJ1 = 2, C_NJ = 3, C_J0 = 4, C_J1 = 5, C_J2 = 6,
+                     C_J3 = 7, C_J4 = 8, C_ARG = 9, C_EV = 10, C_ROOT = 11, C_FIN = 12;
+    reg [3:0]     cs;
+
     // synchronous read ports; rd_en freezes them while the pipeline stalls
     reg  [JA-1:0] j_ra;  reg [63:0] j_q;
     reg  [SA-1:0] s_ra;  reg [63:0] s_q;
@@ -147,9 +152,6 @@ module strachey_core #(
     endfunction
 
     // ------------------------------------------------------------ job state
-    localparam [3:0] C_IDLE = 0, C_NJ0 = 1, C_NJ1 = 2, C_NJ = 3, C_J0 = 4, C_J1 = 5, C_J2 = 6,
-                     C_J3 = 7, C_J4 = 8, C_ARG = 9, C_EV = 10, C_ROOT = 11, C_FIN = 12;
-    reg [3:0]     cs;
     reg [JA-1:0]  jp, njobs, jdone;
     reg [15:0]    nreg, nin, nout, nasrt, inst;
     reg [SA-1:0]  sbase;

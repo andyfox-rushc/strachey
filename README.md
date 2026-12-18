@@ -100,6 +100,8 @@ platform/verilator/build/engine_sim_ac701 /tmp/pico.sti --pieces 4 --placement
 
 On picorv32, `cpu_state` (one-hot in 8 bits) becomes an enum of 8 symbols, 12 feature bits turn out always to be 0, and `mem_addr` is always word-aligned. The step goes from 1,641 nodes to 1,599, the original RTL's checksum is unchanged, and Z3 proves all 15 range obligations by 1-induction in 20 s.
 
+**On the board.** picorv32 runs on the AC701 itself and gives the host's checksum, and so the original RTL's: at about 28,000 cycles/s whole on the large build (`make -C platform/ac701 bit-large program-large`), and 54,600 in pieces on 3 or 4 cores. `STRACHEY_DEVICE=/dev/ttyUSB0 tests/m7/run.sh` includes the board. Getting there found a Vivado fault, present in every AC701 build since M4: optimising across the shared code store's boundary, Vivado dropped the loader's address from one RAM port, so root tuples were loaded at the wrong words, though every RTL simulation was right. The code store is now kept whole (`rtl/engine/engine_map.md`).
+
 ## The prompt on the FPGA (M2)
 
 The AC701 bitstream includes a small RISC-V monitor, so the board can be used on its own over its USB-UART. `make -C platform/ac701 program` loads the bitstream; then:
