@@ -7,7 +7,9 @@
 // over threads with one barrier per tick (Theorem 4).
 #pragma once
 
+#include <functional>
 #include <string>
+#include <vector>
 
 #include "strachey/image.hpp"
 
@@ -20,6 +22,9 @@ struct RunOptions {
     unsigned threads = 1;
     bool check_types = false;   // check every reduced value lies in its type (dynamic Theorem 2)
     u64 trace = 0;              // print inputs and outputs of the first `trace` ticks of lane 0
+    // Called after every tick of lane 0 with the system outputs; returning false ends the run
+    // there (M8: `strachey stream` collects a design's output words this way).
+    std::function<bool(u64 tick, const std::vector<i64>& outs)> observe;
 };
 
 struct RunResult {

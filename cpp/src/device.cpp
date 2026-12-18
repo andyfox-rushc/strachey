@@ -22,6 +22,7 @@ namespace reg {
 constexpr u32 region(u32 r) { return r << 22; }
 constexpr u32 kMagic = 0, kNcores = 1, kWidths = 2, kWidths2 = 3;
 constexpr u32 kTicks = 8, kLanes = 9, kSeed = 10, kNstate = 11, kNin = 12, kNout = 13, kNmem = 14;
+constexpr u32 kTick = 25, kState = 10u << 22, kOutv = 11u << 22;
 constexpr u32 kCtrl = 16, kStatus = 17, kChecksum = 18, kFailTick = 19, kFailLane = 20, kFailInfo = 21,
               kFailValue = 22, kCycles = 23, kReductions = 24;
 constexpr u32 kCode = region(1), kRoot = region(2), kTdesc = region(3), kType = region(4), kJob = region(5),
@@ -281,6 +282,7 @@ void Device::load(const Image& im0, unsigned pieces) {
         o += p.out_names.size();
     }
     nstate_ = s;
+    sbase_ = sbase;
     // ---- memory areas, after all the registers (the commit between ticks copies registers
     // only; the owner core keeps its instances' memories in its own copy of the state)
     std::vector<u64> mbase(N);
@@ -293,6 +295,7 @@ void Device::load(const Image& im0, unsigned pieces) {
         }
         s += p.mem_init.size();
     }
+    mbase_ = mbase;
     fits(s, E.state_bits, "state words (registers and memories)");
     fits(o, E.out_bits, "output slots");
     for (u32 k = 0; k < nin; ++k) {
@@ -371,6 +374,55 @@ DeviceRun Device::run(const RunOptions& opt) {
             r.failure = "assert " + ir.name + "." + (idx < p.assert_names.size() ? p.assert_names[idx] : "?") + " failed";
     } else {
         r.checksum = t_.read(reg::kChecksum);
+    }
+    return r;
+}
+
+i64 Device::state_index(const std::string& inst, const std::string& name) const {
+    if (!im_) throw Error("no image loaded");
+    for (u32 u = 0; u < im_->insts.size(); ++u) {
+        if (im_->insts[u].name != inst) continue;
+        const ProcRec& p = im_->procs[im_->insts[u].proc];
+        for (std::size_t r = 0; r < p.reg_names.size(); ++r)
+            if (p.reg_names[r] == name) return static_cast<i64>(sbase_[u] + r);
+        for (std::size_t m = 0; m < p.mem_names.size(); ++m)
+            if (p.mem_names[m] == name) return static_cast<i64>(mbase_[u] + p.mem_offset(m));
+    }
+    return -1;
+}
+
+u64 Device::peek(u64 index) { return t_.read(reg::kState + static_cast<u32>(index)); }
+
+void Device::poke(u64 index, u64 value) { t_.write(reg::kState + static_cast<u32>(index), value); }
+
+u64 Device::output(u32 k) { return t_.read(reg::kOutv + k); }
+
+DeviceRun Device::run_more(u64 ticks) {
+    if (!im_) throw Error("no image loaded");
+    DeviceRun r;
+    if (ticks == 0) return r;
+    t_.write(reg::kTick, 0);
+    t_.write(reg::kTicks, ticks);
+    const u64 red0 = t_.read(reg::kReductions);
+    auto t0 = std::chrono::steady_clock::now();
+    t_.write(reg::kCtrl, 2);
+    t_.flush();
+    u64 st;
+    while (((st = t_.read(reg::kStatus)) & 2) == 0) t_.idle();
+    r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    r.cycles = t_.read(reg::kCycles);
+    r.reductions = t_.read(reg::kReductions) - red0;
+    if (st & 4) {
+        r.failed = true;
+        r.fail_tick = t_.read(reg::kFailTick);
+        const u64 info = t_.read(reg::kFailInfo), value = t_.read(reg::kFailValue);
+        const u32 u = info & 0xffff, idx = (info >> 16) & 0xffff;
+        const InstRec& ir = im_->insts.at(u);
+        const ProcRec& p = im_->procs[ir.proc];
+        if ((info >> 32) & 1)
+            r.failure = "narrow obligation failed in " + ir.name + ": value " + std::to_string(static_cast<i64>(value));
+        else
+            r.failure = "assert " + ir.name + "." + (idx < p.assert_names.size() ? p.assert_names[idx] : "?") + " failed";
     }
     return r;
 }

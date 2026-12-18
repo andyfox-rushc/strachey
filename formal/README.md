@@ -17,6 +17,7 @@ an executor built from the same definitions.
 | `Strachey/Tabulate.lean` | M5 | tables are exact: the mixed-radix index is in range and injective (`horner_lt`, `horner_injective`, `table_sound`); the Ashenhurst–Curtis split is exact (`curtis_sound`) and needs exactly the column multiplicity (`curtis_iff`) |
 | `Strachey/Encode.lean` | M5 | state assignment: an encoded machine has the original's outputs whenever the decoder inverts the code (`encode_run`, `encode_outputs`), and every injective code has such a decoder (`exists_dec`) |
 | `Oracle.lean` | M1 | `lake exe strachey-oracle x.sti [--ticks N] [--lanes N] [--seed N]`: runs an image with `Strachey.Sti`'s definitions and prints the checksum line of `strachey run` |
+| `SatCheck.lean` | M8 | `lake exe strachey-satcheck x.cnf --unsat x.lrat \| --sat x.model`: certifies a SAT design's answer. UNSAT: Lean's own LRAT checker, `Std.Tactic.BVDecide.LRAT.check`, whose soundness theorem (`LRAT.check_sound`, restated for a proof file as `certifyUnsat_sound`) gives `CNF.Unsat`; SAT: the CNF evaluated under the model (`certifySat_sound`). Trusted: its DIMACS reader (`parseDimacs`) and Lean's compiler |
 
 `Strachey.lean` imports every file above.
 

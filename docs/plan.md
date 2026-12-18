@@ -304,6 +304,15 @@ One design carries everything: the `Mod[1001]` multiply–accumulate, written on
     - The FPGA-resident prompt's own loader (`firmware/`) does not split. An image for it is split beforehand with `strachey split`.
     - Several clock domains.
 
+### M8: SAT in hardware (CNF → CDCL machine, certified in Lean)
+- `sat/cnf2strachey.py`: a DIMACS CNF as a Strachey design that decides it, MiniSat's search (Solver.cc, MiniSat 2.2) as a machine with one step per tick. *Compiled CDCL*: the problem's clauses are logic, so one tick finds the first unit or conflicting clause of the whole problem; learned clauses are in block RAM with two watches a slot, every slot checked each tick. Decisions by VSIDS (a max-tree over activities; integer decay 1/19 and 1/999 a conflict, rescaled by 2¹⁶ past 2³⁰), first-UIP analysis, backjumping with phase saving, Luby restarts (base 100), reduceDB at restarts (delete below the mean activity, binary clauses kept, pool compacted; repeated while there is no room, UNKNOWN only when nothing can be deleted). Not done: clause minimisation, and reduceDB in mid-search (a full database forces a restart instead).
+- *The answer on any executor*: asserts `not_sat`, `not_unsat`, `not_unknown` fail the tick after the answer is known.
+- *Certificates*: each tick the design may emit one word, which together give each learned clause's literals and its antecedents in derivation order, the level-0 variables it used, units fixed at level 0, deletions, and the model or the empty clause. `strachey stream` collects them: on the host by a per-tick observer (`RunOptions::observe`), on an engine in chunks, reading a ring buffer in the design's block RAM between chunks (`Device::run_more`, `peek`, `state_index`). `sat/lrat.py` numbers the clauses and orders the hints (units first, reasons in trail order, the conflict last), giving LRAT; `formal/SatCheck.lean` checks it with Lean's verified LRAT checker (the one `bv_decide` uses), or evaluates the CNF under the model.
+- **Accept:** a CNF decided on the AC701, with an answer that Lean certifies.
+- **Status (2026-12-18): done for small CNFs.** `tests/m8/run.sh`: the host, the Lean oracle and the engine RTL give the same answer at the same tick; 33 random 3-SAT (12–50 variables at 4.26 clauses a variable) and pigeonhole CNFs are decided, all agree with Z3, and every model and LRAT proof passes Lean; Lean rejects a proof with a hint removed, a proof for another CNF and a model with a literal flipped. On the AC701's large build (`program-large`) the board streams the host's words exactly, for pigeonhole 5/4 (UNSAT, 2,811 ticks, 0.1 s at about 29,000 ticks/s; loading takes 12 s over the UART) and two 20-variable random CNFs, one of each answer; Lean certifies all three.
+  - *Size.* About 9 nodes a clause, 11 a learned-clause slot and 9 a variable, plus about 600 for the controller. The whole step is one process whose logic touches the assignment memory, so the loader cannot split it: on the AC701's large build the step must be under 2,048 locals (about 100–130 three-literal clauses with 48 slots). The engine's type table (256 types) was the first limit: per-clause index constants gave each clause its own types, so the trees carry indexes relative to each subtree, and a step has about 110 types whatever its size.
+  - *Next.* Clause blocks as separate instances, each with its own copy of the assignment in registers, on several cores: a CNF of any size, the clauses checked in parallel, at a tick or two more a propagation; a bitstream with fewer cores and more block RAM for the learned-clause pool.
+
 ### Later stages (after M7, by decision)
 - **The fast processor array**, after a patent freedom-to-operate review. It starts from the Strachey 0.1 overlay and the same images: load-time scheduling onto PEs keeps them portable.
 - **Native RTL lowering** for full speed (not portable; requires place-and-route), with the same semantics and proofs.
@@ -317,6 +326,7 @@ M0 ─▶ M1 ─▶ M2 ─▶ M3 ─▶ M4
               └──▶ M5 (needs M2's machine algebra; M3's representations)
 M1's platform layers ─▶ M6 (any time after M2, when boards are known)
 M3 ─▶ M7
+M4, M5 (tables), M7 (large build, split) ─▶ M8
 ```
 
 Within M1, the work proceeds in parallel along three tracks: Lean (formal), C++ (front end and reducer) and RTL (engine). They meet at the `.sti` format and the golden checksums, which are fixed first, in M0.

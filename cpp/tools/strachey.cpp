@@ -31,6 +31,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <chrono>
 #include <thread>
 
 #include "strachey/decompose.hpp"
@@ -62,6 +63,7 @@ int usage() {
                  "       strachey tabulate x.strachey|x.sg [--top T] [--max W] [--budget W] [-o y.sg] [--miter P -o m.sg]\n"
                  "       strachey run x.sti [--ticks N] [--lanes N] [--seed N] [--threads N|auto] [--check] [--trace N]\n"
                  "       strachey run x.sti --device PATH [--baud B] [--pieces K] [--ticks N] [--lanes N] [--seed N]\n"
+                 "       strachey stream x.sti [--ticks MAX] [--device PATH [--baud B]] [--seed N] [-o words.txt]\n"
                  "       strachey split x.sti|x.strachey [--locals N] [--args N] [--pieces K] [-o y.sti]\n"
                  "       strachey prove x.sti [--bmc K] [--induction K] [--timeout S] [--emit FILE] [--z3 PATH]\n"
                  "       strachey verilog|vhdl a.v ... --top T [-P name=value] [--tie input=value] [-o x.strachey]\n"
@@ -200,6 +202,83 @@ int main(int argc, char** argv) {
             std::printf("checksum %016llx  ticks=%llu lanes=%llu seed=%llu  threads=%u  reductions=%llu  %.3fs\n",
                         (unsigned long long)r.checksum, (unsigned long long)o.ticks, (unsigned long long)o.lanes,
                         (unsigned long long)o.seed, o.threads, (unsigned long long)r.reductions, r.seconds);
+        } else if (cmd == "stream") {
+            // M8: the words a design emits on its output `w` (0: none), e.g. a SAT design's proof
+            // (sat/cnf2strachey.py). On the host every tick's outputs are observed. On an engine
+            // the run goes in chunks of at most R ticks: the design also writes each word into
+            // its memory `ring` (R words) and counts them in its register `pw`, and between
+            // chunks the host reads the new words through the state vector (region 10).
+            RunOptions o;
+            o.ticks = 100000000;
+            std::string device, out;
+            unsigned baud = 115200;
+            for (int i = 3; i < argc; ++i) {
+                std::string a = argv[i];
+                auto num = [&]() -> u64 {
+                    if (i + 1 >= argc) throw Error("missing value for " + a);
+                    return std::stoull(argv[++i]);
+                };
+                if (a == "--ticks") o.ticks = num();
+                else if (a == "--seed") o.seed = num();
+                else if (a == "--device" && i + 1 < argc) device = argv[++i];
+                else if (a == "--baud") baud = static_cast<unsigned>(num());
+                else if (a == "-o" && i + 1 < argc) out = argv[++i];
+                else return usage();
+            }
+            Image im = load(file);
+            int wk = -1;
+            for (std::size_t k = 0; k < im.outputs.size(); ++k)
+                if (im.outputs[k].name == "w") wk = static_cast<int>(k);
+            if (wk < 0) throw Error("the design has no output w");
+            std::FILE* f = out.empty() ? stdout : std::fopen(out.c_str(), "w");
+            if (!f) throw Error("cannot write " + out);
+            u64 nwords = 0, ticks = 0;
+            std::string failure;
+            auto t0 = std::chrono::steady_clock::now();
+            if (device.empty()) {
+                o.observe = [&](u64 tick, const std::vector<i64>& outs) {
+                    ticks = tick + 1;
+                    if (outs[wk]) { std::fprintf(f, "%lld\n", static_cast<long long>(outs[wk])); ++nwords; }
+                    return true;
+                };
+                RunResult r = run(im, o);
+                if (r.failed) { failure = r.failure; ticks = r.fail_tick; }
+            } else {
+                auto t = open_serial(device, baud);
+                Device dev(*t);
+                dev.load(im);
+                const OutRec& ow = im.outputs[wk];
+                const std::string inst = dev.image().insts.at(ow.inst).name;
+                const ProcRec& p = dev.image().procs[dev.image().insts.at(ow.inst).proc];
+                const i64 ring = dev.state_index(inst, "ring"), pw = dev.state_index(inst, "pw");
+                if (ring < 0 || pw < 0) throw Error("instance " + inst + " has no memory ring or register pw");
+                u64 R = 0;
+                for (std::size_t m = 0; m < p.mem_names.size(); ++m)
+                    if (p.mem_names[m] == "ring") R = p.mem_sizes[m];
+                u64 seen = 0;
+                RunOptions c = o;
+                c.ticks = std::min<u64>(R, o.ticks);
+                c.lanes = 1;
+                DeviceRun r = dev.run(c);
+                for (;;) {
+                    const u64 n = dev.peek(static_cast<u64>(pw));
+                    if (n - seen > R) throw Error("the ring overflowed");
+                    for (; seen < n; ++seen) {
+                        const i64 v = static_cast<i64>(dev.peek(static_cast<u64>(ring) + seen % R));
+                        std::fprintf(f, "%lld\n", static_cast<long long>(v));
+                        ++nwords;
+                    }
+                    if (r.failed) { failure = r.failure; ticks += r.fail_tick; break; }
+                    ticks += c.ticks;
+                    if (ticks >= o.ticks) break;
+                    c.ticks = std::min<u64>(R, o.ticks - ticks);
+                    r = dev.run_more(c.ticks);
+                }
+            }
+            if (f != stdout) std::fclose(f);
+            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::fprintf(stderr, "stream: %llu words in %llu ticks, %.3fs%s%s\n", (unsigned long long)nwords,
+                         (unsigned long long)ticks, secs, failure.empty() ? "" : "; stopped: ", failure.c_str());
         } else if (cmd == "split") {
             SplitOptions so;
             std::string out;

@@ -9,6 +9,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "strachey/image.hpp"
 #include "strachey/reduce.hpp"
@@ -50,6 +51,16 @@ public:
     // many pieces of a large process, so that it uses several cores.
     void load(const Image& im, unsigned pieces = 1);
     DeviceRun run(const RunOptions& opt);   // opt.threads is ignored: the engine has its cores
+    // Interactive access (M8), after load: the state index of instance `inst`'s register or
+    // memory `name` (its first word), or -1; a word of the state vector (region 10; a memory
+    // word comes from its owner core); a system output of the last tick run (region 11).
+    // run_more continues from the current state for `ticks` more ticks (CTRL continue).
+    i64 state_index(const std::string& inst, const std::string& name) const;
+    u64 peek(u64 index);
+    void poke(u64 index, u64 value);
+    u64 output(u32 k);
+    DeviceRun run_more(u64 ticks);
+    const Image& image() const { return *im_; }
     std::string placement() const { return placement_; }
     std::string split_report() const { return split_report_; }   // "" unless the loader split a process
 
@@ -59,6 +70,7 @@ private:
     const Image* im_ = nullptr;
     Image split_;   // the image loaded, when the loader split a process
     u64 nstate_ = 0;
+    std::vector<u64> sbase_, mbase_;
     std::string placement_, split_report_;
 };
 

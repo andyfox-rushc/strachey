@@ -21,3 +21,7 @@ name = "Strachey"
 [[lean_exe]]
 name = "strachey-oracle"
 root = "Oracle"
+
+[[lean_exe]]
+name = "strachey-satcheck"
+root = "SatCheck"

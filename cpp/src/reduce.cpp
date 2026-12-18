@@ -198,6 +198,7 @@ RunResult run(const Image& im, const RunOptions& opt) {
             for (std::size_t k = 0; k < outs.size(); ++k) trace << " " << im.outputs[k].name << "=" << outs[k];
             trace << "\n";
         }
+        if (lane == 0 && opt.observe && !opt.observe(tick, outs)) { halt = true; return; }
         for (auto& I : insts)
             std::copy(I.res.begin(), I.res.begin() + static_cast<long>(I.p->reg_names.size()), I.state.begin());
         if (++tick == opt.ticks) {   // next lane: an independent copy of the design
