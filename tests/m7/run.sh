@@ -13,6 +13,7 @@
 #                larger than the AC701's engine holds: the loader splits it into pieces (split.hpp)
 #                that run on several cores. Range recovery (ranges.hpp) narrows its registers;
 #                the result is checked against the original RTL and its obligations proved by Z3
+#   attention.sv examples/attention.sv: SystemVerilog, also against a reference model
 #   ranges_fuzz  random processes in a translated design's style, through --ranges and split
 #
 # STRACHEY_DEVICE (e.g. /dev/ttyUSB0): picorv32 also runs on the AC701 itself.
@@ -138,6 +139,18 @@ if "$B" compile "$T/pico.strachey" --ranges -o "$T/pico_r.sti" 2>"$T/pico_r.repo
         case "$pr" in *PROVED*) ok "pico --ranges: ${pr#*: }";; *) bad "pico --ranges, prove: $pr";; esac
     else echo "  (no z3: the range obligations are not proved)"; fi
 else bad "pico --ranges: compile"; cat "$T/pico_r.report"; fi
+
+# examples/attention.sv: one attention head in SystemVerilog (packed arrays, enums, functions,
+# signed division), against the original RTL, an independent reference model, and the board
+translate attention attention_top "$ROOT/examples/attention.sv"
+for seed in 1 2 3; do agree attention --ticks 20000 --lanes 2 --seed $seed; done
+also attention "$ORACLE" "Lean oracle" --ticks 500 --lanes 1 --seed 4
+also attention "$SIM/engine_sim_ac701" "engine RTL (AC701)" --ticks 2000 --lanes 1 --seed 4
+if out=$(python3 "$HERE/attention_ref.py" "$T/attention.sti" --binary "$B" --ticks 20000 --seed 5 2>&1); then ok "$(tail -1 <<<"$out")"
+else bad "attention: reference model"; echo "$out" | tail -6; fi
+if [ -n "${STRACHEY_DEVICE:-}" ]; then
+    also attention "$T/board" "the AC701 ($STRACHEY_DEVICE)" --ticks 20000 --lanes 2 --seed 6
+fi
 
 # random processes in a translated design's style: plain, --ranges, --ranges --encode --tabulate,
 # split, and (every fourth) the engine RTL at the AC701's sizes

@@ -86,6 +86,26 @@ obj_dir/Vpico_soc --ticks 20000 --lanes 2                             # the orig
 
 picorv32, running a C program from its RAM, becomes one process of 1,641 nodes. It gives the original's checksum on the host, the Lean oracle and the engine RTL. `strachey vhdl` does the same for VHDL through ghdl-yosys-plugin. To make this practical, the image's `and`, `or` and `xor` became bitwise on non-negative integers, so `Bits[n]`'s `&`, `|` and `xor` are one node each.
 
+**Example: an attention block in SystemVerilog** (`examples/attention.sv`). One attention head: a query against a cache of 8 key/value pairs (4 signed 8-bit elements each), with dot-product scores, a softmax from a 16-entry exponent table, and a signed division per output element. It uses packed 2-D arrays, an enum state, functions, `always_ff`/`always_comb` and `$signed`. `attention_top` wraps it with a power-on reset and a rare random one, so that random stimulus reaches every phase. To run it everywhere (`STRACHEY_YOSYS` names Yosys, if it is not on the PATH):
+
+```
+cpp/build/strachey verilog examples/attention.sv --top attention_top -o /tmp/att.strachey --harness /tmp/att_tb.cpp
+cpp/build/strachey compile /tmp/att.strachey -o /tmp/att.sti                     # 469 nodes, 4 memories
+cpp/build/strachey run /tmp/att.sti --ticks 20000 --lanes 2 --seed 1             # the host
+verilator --cc --exe --build -Wno-fatal -Wno-lint --x-initial 0 -CFLAGS -I$PWD/cpp/include \
+    --top-module attention_top -Mdir /tmp/att_obj examples/attention.sv /tmp/att_tb.cpp -o vatt
+/tmp/att_obj/vatt --ticks 20000 --lanes 2 --seed 1                                    # the original RTL: same line
+cpp/build/strachey run /tmp/att.sti --ticks 2000 --seed 4                         # the host, a shorter run
+formal/.lake/build/bin/strachey-oracle /tmp/att.sti --ticks 2000 --seed 4         # the Lean oracle: same line
+platform/verilator/build/engine_sim_ac701 /tmp/att.sti --ticks 2000 --seed 4     # the engine RTL: same line
+make -C platform/ac701 program                                                   # the AC701 (USB-UART as /dev/ttyUSB0)
+cpp/build/strachey run /tmp/att.sti --device /dev/ttyUSB0 --ticks 20000 --lanes 2 --seed 1   # the board: the first line's
+python3 tests/m7/attention_ref.py /tmp/att.sti                                   # against a reference model
+cpp/build/strachey run /tmp/att.sti --ticks 60 --trace 60                        # each cycle's inputs and outputs
+```
+
+Runs with the same arguments print the same checksum, on every executor. `attention_ref.py` predicts every result, and the cycle it appears, from the inputs alone. It also reports the distance from exact softmax attention: a mean of about 3 output units in −128..127, from the coarse exponent table. On the board one process runs on one core at about 71,000 cycles/s, slower than one host thread (135,000). Split over cores (`--pieces 4`) it runs at 96,000, limited by the piece that holds the memories.
+
 **Splitting a process** (`cpp/src/split.cpp`). The AC701's engine holds 1,024 locals a template, fewer than picorv32's step. The loader therefore splits a process that is too large. Each piece computes some of the registers, reading the others through registered links, which deliver exactly the start-of-tick values the step read. So nothing is delayed, and the outputs are the original's on every tick. Logic that two pieces need is computed in both. A memory stays whole, with every root atom that reads it. `--pieces K` asks for more pieces, to spread a process over more cores. `strachey split` does the same to an image file.
 
 ```

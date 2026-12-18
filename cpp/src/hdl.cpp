@@ -344,6 +344,33 @@ std::string Translator::cell_expr(const Cell& c, std::string& hint) {
         std::string op = t == "$add" ? " + " : t == "$sub" ? " - " : " * ";
         return "(" + expr(A(yw)) + op + expr(B(yw)) + ")";
     }
+    if (t == "$div" || t == "$mod") {
+        // Verilog's / and %: unsigned, or signed (both operands signed) truncating toward zero,
+        // the remainder taking the dividend's sign. Strachey's / and % floor, so a signed pair is
+        // divided as magnitudes and the sign put back. The divisor's type must exclude 0 (W4):
+        // it is wrapped into [1, max] where it is known nonzero. x / 0 and x % 0 are 0, as in
+        // Verilator (Verilog leaves them undefined).
+        std::size_t w = std::max({c.c("A").size(), c.c("B").size(), std::size_t(yw)});
+        std::string a = named(A(w), hint + "_a"), b = named(B(w), hint + "_b");
+        std::string ai = "val(" + a + ")", bi = "val(" + b + ")";
+        std::string ma = ai, mb = bi, top = std::to_string(w - 1);
+        unsigned long long dmax = (1ull << w) - 1;
+        if (sgn) {
+            const std::string N = std::to_string(1ull << w);
+            ai = "(if " + a + "[" + top + "] then " + ai + " - " + N + " else " + ai + ")";
+            bi = "(if " + b + "[" + top + "] then " + bi + " - " + N + " else " + bi + ")";
+            ma = "abs(" + ai + ")";
+            mb = "abs(" + bi + ")";
+            dmax = 1ull << (w - 1);
+        }
+        std::string q = "(" + ma + (t == "$div" ? " / " : " % ") + "wrap<Int[1.." + std::to_string(dmax) + "]>(" +
+                        mb + "))";
+        if (sgn) {
+            std::string neg = t == "$div" ? "(" + a + "[" + top + "] xor " + b + "[" + top + "])" : a + "[" + top + "]";
+            q = "(if " + neg + " then 0 - " + q + " else " + q + ")";
+        }
+        return "wrap<Bits[" + std::to_string(yw) + "]>(if val(" + b + ") == 0 then 0 else " + q + ")";
+    }
     if (t == "$eq" || t == "$ne" || t == "$eqx" || t == "$nex" || t == "$lt" || t == "$le" || t == "$gt" ||
         t == "$ge") {
         std::size_t w = std::max(c.c("A").size(), c.c("B").size());
@@ -576,28 +603,35 @@ Translation Translator::run() {
         (void)v;
         if (!T.tied.count(k)) throw Error("verilog: --tie " + k + ": no such input");
     }
-    // ---- registers: one per flip-flop cell
-    std::vector<std::pair<const Cell*, std::string>> regs;
+    // ---- registers: one per flip-flop cell. A flip-flop wider than 48 bits (a packed array, say)
+    // becomes several registers of equal width, each with its slice of D: the bits of a
+    // flip-flop are independent, so this changes nothing.
+    std::vector<std::pair<Sig, std::string>> regs;   // (next-state bits, register)
     for (auto& c : cells_) {
         if (c.type != "$dff") continue;
-        const Sig& q = c.c("Q");
-        if (q.size() > 48) throw Error("verilog: flip-flop " + c.name + " is wider than 48 bits");
+        const Sig& qall = c.c("Q");
+        const Sig& dall = c.c("D");
         std::string hint = c.name;
         for (auto& [nname, nj] : m.at("netnames").o) {   // a user-visible wire name for Q
             const J* hn = nj.get("hide_name");
             if (hn && hn->n) continue;
-            if (sig_of(nj.at("bits")) == q) { hint = nname; break; }
+            if (sig_of(nj.at("bits")) == qall) { hint = nname; break; }
         }
-        std::string var = fresh(hint);
-        unsigned long long iv = 0;
-        for (std::size_t k = 0; k < q.size(); ++k)
-            if (init_.count(q[k]) && init_[q[k]]) iv |= 1ull << k;
-        decls_.push_back("  reg " + var + ": Bits[" + std::to_string(q.size()) + "] = " + std::to_string(iv));
-        width_[var] = int(q.size());
-        define(q, var);
-        regs.push_back({&c, var});
-        count_["registers"]++;
-        count_["register bits"] += int(q.size());
+        const std::size_t parts = (qall.size() + 47) / 48, pw = (qall.size() + parts - 1) / parts;
+        for (std::size_t lo = 0; lo < qall.size(); lo += pw) {
+            const std::size_t hi = std::min(qall.size(), lo + pw);
+            Sig q(qall.begin() + lo, qall.begin() + hi), d(dall.begin() + lo, dall.begin() + hi);
+            std::string var = fresh(parts == 1 ? hint : hint + "_" + std::to_string(lo / pw));
+            unsigned long long iv = 0;
+            for (std::size_t k = 0; k < q.size(); ++k)
+                if (init_.count(q[k]) && init_[q[k]]) iv |= 1ull << k;
+            decls_.push_back("  reg " + var + ": Bits[" + std::to_string(q.size()) + "] = " + std::to_string(iv));
+            width_[var] = int(q.size());
+            define(q, var);
+            regs.push_back({d, var});
+            count_["registers"]++;
+            count_["register bits"] += int(q.size());
+        }
     }
     // ---- memories
     struct MemInfo { const Cell* c; std::string var; };
@@ -681,7 +715,7 @@ Translation Translator::run() {
         count_["cells " + c->type]++;
     }
     // ---- next state, memory writes and outputs (every bit has a source now)
-    for (auto& [c, var] : regs) nexts_.push_back("  next " + var + " = " + expr(c->c("D")));
+    for (auto& [d, var] : regs) nexts_.push_back("  next " + var + " = " + expr(d));
     for (auto& mi : mems) {
         const Cell* c = mi.c;
         int ab = int(c->p("ABITS")), w = int(c->p("WIDTH")), size = int(c->p("SIZE")), wp = int(c->p("WR_PORTS"));

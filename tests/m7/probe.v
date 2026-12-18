@@ -1,4 +1,5 @@
-// M7 test design: the constructs the translator handles, in one module.
+// M7 test design: the constructs the translator handles, in one module (division and
+// remainder, unsigned and signed, since the attention example).
 module probe (
     input  wire        clk,
     input  wire        rst_n,       // asynchronous reset, active low
@@ -11,6 +12,7 @@ module probe (
     output wire [15:0] word,
     output wire        lt_s, lt_u, par, any, all,
     output wire [7:0]  sh_l, sh_r, sh_a,
+    output wire [7:0]  div_u, mod_u, div_s, mod_s,   // the divisor is often 0: Verilator's 0
     output reg  [3:0]  cnt
 );
     reg [15:0] m [0:15];
@@ -41,4 +43,9 @@ module probe (
     assign sh_l = a << s;
     assign sh_r = b >> s;
     assign sh_a = $signed(b) >>> s;
+    wire [7:0] dv = b >> s;                      // 0 for most large shifts
+    assign div_u = a / dv;
+    assign mod_u = a % dv;
+    assign div_s = $signed(a) / $signed(dv ^ {8{s[0]}});   // negative divisors too
+    assign mod_s = $signed(a) % $signed(dv ^ {8{s[0]}});
 endmodule
