@@ -28,7 +28,11 @@ from cnf2strachey import parse_dimacs  # noqa: E402
 
 def read_words(path):
     words = []
-    for line in open(path):
+    text = open(path).read()
+    lines = text.split("\n")
+    if lines and lines[-1] != "":
+        lines = lines[:-1]      # an unfinished last line: the run was stopped while writing it
+    for line in lines:
         if "w=" in line:
             m = re.search(r"\bw=(-?\d+)", line)
             if m and int(m.group(1)) != 0:

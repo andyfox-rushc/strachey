@@ -1,0 +1,16 @@
+-- The manual's tour of expressions (section 3.2): a constant, functions with and without
+-- types, let ... in, a saturating conversion and Mod arithmetic.
+const K = 2 ^ 4
+fn sq(x) = x * x
+fn clamp(x: Int[-100..100]) -> Int[0..15] = sat<Int[0..15]>(x)
+proc p(a: Int[0..9], m: Mod[12]) -> (q: Int[0..15], r: Mod[12], s: Int[0..81]) {
+  q = clamp(let y = a - 3 in y * K)
+  r = m * 5 + 7
+  s = sq(a)
+}
+system tour(a: Int[0..9], m: Mod[12]) -> (q: Int[0..15], r: Mod[12], s: Int[0..81]) {
+  inst u = p(a, m)
+  q = u.q
+  r = u.r
+  s = u.s
+}

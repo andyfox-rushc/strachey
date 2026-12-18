@@ -1,0 +1,29 @@
+-- A traffic light at a pedestrian crossing, written as a machine: states and transitions.
+-- Green lasts at least 4 ticks; a request (`walk`) is remembered until it is served.
+-- The FIRST version, kept for the manual (section 5.2): its `served` property is wrong, and
+-- `strachey prove --bmc` finds the shortest run that breaks it. traffic.strachey is the fix.
+enum Light { Red, Amber, Green }
+
+machine crossing(walk: Bool) -> (car: Light, ped: Bool) {
+  state Go, Slow, Stop
+  reg t: Int[0..7] = 0                  -- ticks spent in the current state (saturating)
+  reg want: Bool = false                -- a pedestrian is waiting
+  let to_slow = state == Go and want and t >= 4
+  let to_stop = state == Slow and t >= 1
+  let to_go = state == Stop and t >= 3
+  Go   -> Slow when to_slow
+  Slow -> Stop when to_stop
+  Stop -> Go   when to_go
+  next t = if to_slow or to_stop or to_go then 0 else sat<Int[0..7]>(t + 1)
+  next want = if state == Stop then false else want or walk
+  car = case state of { Go -> Light.Green, Slow -> Light.Amber, _ -> Light.Red }
+  ped = state == Stop
+  assert never_both: not (ped and car == Light.Green)
+  assert served: not (want and state == Go and t == 7)
+}
+
+system traffic(walk: Bool) -> (car: Light, ped: Bool) {
+  inst x = crossing(walk)
+  car = x.car
+  ped = x.ped
+}

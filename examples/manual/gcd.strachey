@@ -1,0 +1,37 @@
+-- Euclid's algorithm as a small sequential unit: `go` loads a and b, then one remainder step
+-- a tick until the remainder is 0. Shows division (its divisor's type must exclude 0), `sat`,
+-- a `narrow` obligation and asserts that check the answer.
+type W = Int[0..255]
+type Pos = Int[1..255]
+type Steps = Int[0..12]
+
+proc gcd(go: Bool, a: Pos, b: Pos) -> (g: W, done: Bool) {
+  reg x: W = 0
+  reg y: W = 0
+  reg a0: Pos = 1                       -- the operands, kept to check the answer
+  reg b0: Pos = 1
+  reg busy: Bool = false
+  reg steps: Steps = 0
+  let start = go and not busy
+  let more = busy and y > 0
+  -- every node is evaluated every tick, the unused branch too: so the divisor is made
+  -- nonzero with sat (it is only used when y > 0), never with narrow, which would fail
+  let r = x % sat<Pos>(y)
+  next x = if start then a else if more then y else x
+  next y = if start then b else if more then r else y
+  next a0 = if start then a else a0
+  next b0 = if start then b else b0
+  next busy = if start then true else if busy and y == 0 then false else busy
+  -- Lamé: 8-bit operands need at most 12 remainder steps, so this can never overflow
+  next steps = if start then 0 else if more then narrow<Steps>(steps + 1) else steps
+  g = x
+  done = busy and y == 0
+  assert divides: not (busy and y == 0) or (a0 % sat<Pos>(x) == 0 and b0 % sat<Pos>(x) == 0)
+  assert positive: not (busy and y == 0) or x > 0
+}
+
+system gcd_top(go: Bool, a: Pos, b: Pos) -> (g: W, done: Bool) {
+  inst u = gcd(go, a, b)
+  g = u.g
+  done = u.done
+}

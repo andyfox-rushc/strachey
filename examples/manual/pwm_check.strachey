@@ -1,0 +1,24 @@
+-- Properties of the translated PWM (append to the output of
+-- `strachey verilog examples/manual/pwm.v --top pwm --tie rst=0`, compile with --top checked).
+-- The monitor sees the PWM's outputs one tick late, over registered links, and keeps its own
+-- copy of the duty cycle from the same inputs.
+proc monitor(load: Bits[1], duty_in: Bits[8], o: Bits[1], w: Bits[16], lv: Bits[8]) -> (ok: Bool) {
+  reg prev: Bits[16] = 0
+  reg duty: Bits[8] = 0                 -- the duty cycle the PWM holds now
+  reg duty1: Bits[8] = 0                -- ... and a tick ago, when `o` was computed
+  next prev = w
+  next duty = if load[0] then duty_in else duty
+  next duty1 = duty
+  ok = true
+  assert wraps_step: w == prev or w == prev + wrap<Bits[16]>(1)
+  assert off_at_zero: not (val(duty1) == 0 and o[0])
+  assert same_duty: duty == lv          -- the monitor's copy is the PWM's: makes the rest inductive
+}
+
+system checked(load: Bits[1], duty_in: Bits[8]) -> (v_out: Bits[1], wraps: Bits[16], level: Bits[8]) {
+  inst u = pwm(load, duty_in)
+  inst m = monitor(load, duty_in, u.v_out, u.wraps, u.level)
+  v_out = u.v_out
+  wraps = u.wraps
+  level = u.level
+}

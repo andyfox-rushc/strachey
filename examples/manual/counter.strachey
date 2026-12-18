@@ -1,0 +1,16 @@
+-- The manual's first program: a counter that counts the ticks on which `en` is true,
+-- wrapping from 9 back to 0, and says when it wraps.
+type Digit = Int[0..9]
+
+proc counter(en: Bool) -> (q: Digit, carry: Bool) {
+  reg n: Digit = 0
+  next n = if en then wrap<Digit>(n + 1) else n
+  q = n
+  carry = en and n == 9
+}
+
+system counter_top(en: Bool) -> (q: Digit, carry: Bool) {
+  inst c = counter(en)
+  q = c.q
+  carry = c.carry
+}
