@@ -9,7 +9,11 @@
 #                memory with byte enables and initial contents
 #   count.vhd    VHDL through ghdl-yosys-plugin, against GHDL's own synthesis in Verilator
 #   pico_soc.v   picorv32 (rtl/third_party, ISC) running pico_prog.c from its RAM; the program
-#                reads the stimulus from an input word, under random wait states
+#                reads the stimulus from an input word, under random wait states. Its step is
+#                larger than the AC701's engine holds: the loader splits it into pieces (split.hpp)
+#                that run on several cores. Range recovery (ranges.hpp) narrows its registers;
+#                the result is checked against the original RTL and its obligations proved by Z3
+#   ranges_fuzz  random processes in a translated design's style, through --ranges and split
 #
 # Yosys: STRACHEY_YOSYS, else ~/tools/oss-cad-suite's, else the PATH's. The RISC-V program is
 # prebuilt (pico_prog.vh, by mkprog.sh), so no RISC-V toolchain is needed here.
@@ -97,9 +101,39 @@ ntrap=$(grep -c 'trap=1' <<<"$tr" || true)
 if [ "$nout" -ge 4 ] && [ "$ntrap" = 0 ]; then ok "pico: the program runs ($nout output values in 4000 cycles, no trap)"
 else bad "pico: $nout output values, $ntrap trapping cycles"; fi
 also pico "$ORACLE" "Lean oracle" --ticks 200 --lanes 1 --seed 5
-also pico "$SIM/engine_sim_big" "engine RTL (4 cores, CA=12 HA=11)" --ticks 2000 --lanes 1 --seed 6
-got=$({ "$SIM/engine_sim_4" "$T/pico.sti" --ticks 10 2>&1 || true; } | sum)
-case "$got" in "does not fit"*) ok "pico on the AC701's sizes: refused ($got)";; *) bad "pico on the AC701's sizes: $got";; esac
+# the AC701's engine holds 1,024 locals a template: the loader splits the step (1,641) in two
+also pico "$SIM/engine_sim_ac701" "engine RTL (AC701, split by the loader)" --ticks 2000 --lanes 1 --seed 6
+# ... and into more pieces, on more cores: three fit the AC701's code store, four the large build's
+also pico "$SIM/engine_sim_ac701" "engine RTL (AC701, --pieces 4)" --ticks 2000 --lanes 1 --seed 6 --pieces 4
+also pico "$SIM/engine_sim_ac701l" "engine RTL (AC701 large build, whole)" --ticks 2000 --lanes 1 --seed 6
+also pico "$SIM/engine_sim_ac701l" "engine RTL (AC701 large build, --pieces 4)" --ticks 2000 --lanes 1 --seed 6 --pieces 4
+pl=$("$SIM/engine_sim_ac701" "$T/pico.sti" --ticks 1 --placement --pieces 4 2>&1 | head -1)
+printf '  pico on the AC701, --pieces 4: %s\n' "$pl"
+# split as an image (strachey split): an ordinary image, on the host and the Lean oracle
+"$B" split "$T/pico.sti" --pieces 3 -o "$T/pico_split.sti" 2>/dev/null >/dev/null || bad "pico: strachey split"
+h=$("$B" run "$T/pico.sti" --ticks 5000 --lanes 2 --seed 12 | sum)
+g=$("$B" run "$T/pico_split.sti" --ticks 5000 --lanes 2 --seed 12 | sum)
+if [ "$g" = "$h" ]; then ok "pico split into pieces (strachey split): host = unsplit ($h)"; else bad "pico split: $g, unsplit $h"; fi
+also pico_split "$ORACLE" "Lean oracle" --ticks 100 --lanes 1 --seed 13
+
+# range recovery (strachey ranges, compile --ranges): narrowed registers, a one-hot state as
+# symbols, constants folded; the result against the ORIGINAL RTL, and its obligations proved
+if "$B" compile "$T/pico.strachey" --ranges -o "$T/pico_r.sti" 2>"$T/pico_r.report" >/dev/null; then
+    printf '  pico --ranges: %s nodes; %s; %s\n' "$("$B" dump "$T/pico_r.sti" | grep -c '^  @')" \
+        "$(head -1 "$T/pico_r.report" | cut -d';' -f2- | sed 's/^ //')" "$(grep 'constant' "$T/pico_r.report" | sed 's/^ *//')"
+    cp "$T/rtl_pico" "$T/rtl_pico_r"
+    for seed in 1 2; do agree pico_r --ticks 20000 --lanes 2 --seed $seed; done
+    also pico_r "$SIM/engine_sim_ac701" "engine RTL (AC701, split by the loader)" --ticks 1000 --lanes 1 --seed 14
+    if command -v z3 >/dev/null; then
+        pr=$(timeout 1200 "$B" prove "$T/pico_r.sti" --induction 1 2>&1 | tail -1)
+        case "$pr" in *PROVED*) ok "pico --ranges: ${pr#*: }";; *) bad "pico --ranges, prove: $pr";; esac
+    else echo "  (no z3: the range obligations are not proved)"; fi
+else bad "pico --ranges: compile"; cat "$T/pico_r.report"; fi
+
+# random processes in a translated design's style: plain, --ranges, --ranges --encode --tabulate,
+# split, and (every fourth) the engine RTL at the AC701's sizes
+if out=$(python3 "$HERE/ranges_fuzz.py" --binary "$B" --count 200 --sim "$SIM" 2>&1); then ok "$(tail -1 <<<"$out")"
+else bad "ranges fuzz"; tail -12 <<<"$out"; fi
 
 # VHDL, through ghdl-yosys-plugin; the reference is GHDL's own synthesis written as Verilog
 GHDL=$(dirname "$(command -v "$STRACHEY_YOSYS")")/ghdl

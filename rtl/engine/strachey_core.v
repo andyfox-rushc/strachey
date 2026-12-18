@@ -90,13 +90,13 @@ module strachey_core #(
     // ------------------------------------------------------------ memories
     // (CODE, ROOT, TDESC [19:0] code base [31:20] locals [51:32] root base [63:52] root size,
     //  TLO and THI are in the shared strachey_codebank)
-    reg [63:0] job   [0:(1<<JA)-1];
-    reg [63:0] st    [0:(1<<SA)-1];   // current state (inputs and registers), a copy per core
-    reg [63:0] nmem  [0:(1<<SA)-1];   // next state written by this core's jobs
-    reg [63:0] omem  [0:(1<<OA)-1];   // outputs written by this core's jobs
-    reg [63:0] hp1 [0:(1<<HA)-1];     // the locals' values, a copy per operand
-    reg [63:0] hp2 [0:(1<<HA)-1];
-    reg [63:0] hp3 [0:(1<<HA)-1];
+    (* ram_style = "block" *) reg [63:0] job   [0:(1<<JA)-1];
+    (* ram_style = "block" *) reg [63:0] st    [0:(1<<SA)-1];   // current state (inputs and registers), a copy per core
+    (* ram_style = "block" *) reg [63:0] nmem  [0:(1<<SA)-1];   // next state written by this core's jobs
+    (* ram_style = "block" *) reg [63:0] omem  [0:(1<<OA)-1];   // outputs written by this core's jobs
+    (* ram_style = "block" *) reg [63:0] hp1 [0:(1<<HA)-1];     // the locals' values, a copy per operand
+    (* ram_style = "block" *) reg [63:0] hp2 [0:(1<<HA)-1];
+    (* ram_style = "block" *) reg [63:0] hp3 [0:(1<<HA)-1];
     reg [63:0] ar1 [0:(1<<AA)-1];     // argument vector, a copy per operand
     reg [63:0] ar2 [0:(1<<AA)-1];
     reg [63:0] ar3 [0:(1<<AA)-1];
@@ -105,10 +105,14 @@ module strachey_core #(
     // core's memory writes during a tick (never both: the controller writes only while the
     // cores are idle)
     reg           mw_we;  reg [SA-1:0] mw_a;  reg [63:0] mw_d;
+    // one write port, so that the copy is a block RAM (two write statements would be two ports,
+    // and with the read port too many for one; Vivado then builds it from LUTs)
+    wire          st_we = mw_we | (we && wsel == 3'd7);
+    wire [SA-1:0] st_wa = mw_we ? mw_a : waddr[SA-1:0];
+    wire [63:0]   st_wd = mw_we ? mw_d : wdata;
     always @(posedge clk) begin
         if (we && wsel == 3'd6) job[waddr[JA-1:0]] <= wdata;
-        if (mw_we) st[mw_a] <= mw_d;
-        else if (we && wsel == 3'd7) st[waddr[SA-1:0]] <= wdata;
+        if (st_we) st[st_wa] <= st_wd;
     end
 
     // synchronous read ports; rd_en freezes them while the pipeline stalls

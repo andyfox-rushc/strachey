@@ -13,7 +13,9 @@ module strachey_ac701_top #(
     parameter NCORES = 4,
     parameter CLK_MHZ = 80,            // 1000 / CLK_MHZ must be a multiple of 0.125
     parameter BAUD = 115200,
-    parameter FIRMWARE = "firmware.hex"  // the prompt (firmware/build/firmware.hex)
+    parameter FIRMWARE = "firmware.hex", // the prompt (firmware/build/firmware.hex)
+    parameter CA = 11,                 // code store: 2^CA template nodes (12 in the large build)
+    parameter HA = 10                  // local heap: 2^HA locals a template (11 in the large build)
 ) (
     input  wire       SYSCLK_P,
     input  wire       SYSCLK_N,
@@ -45,7 +47,7 @@ module strachey_ac701_top #(
     wire busy, failed, activity;
     strachey_engine_system #(.NCORES(NCORES), .CLKS_PER_BIT(CLK_MHZ * 1000000 / BAUD),
                              .MONITOR(1), .FIRMWARE(FIRMWARE), .RAM_WORDS(65536), .CLK_HZ(CLK_MHZ * 1000000),
-                             .CA(11), .RA(11), .JA(11), .SA(11), .OA(10), .HA(10), .AA(8), .TA(8), .XA(8)) sys (
+                             .CA(CA), .RA(11), .JA(11), .SA(11), .OA(10), .HA(HA), .AA(8), .TA(8), .XA(8)) sys (
         .clk(clk), .rst(rst), .uart_rxd(uart_rxd), .uart_txd(uart_txd),
         .busy(busy), .failed(failed), .activity(activity));
 

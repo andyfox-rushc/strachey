@@ -45,16 +45,21 @@ class Device {
 public:
     explicit Device(Transport& t);
     const EngineInfo& info() const { return info_; }
-    void load(const Image& im);             // throws Error if the image does not fit
+    // Throws Error if the image does not fit. A process too large for one template (locals or
+    // arguments) is split into pieces that fit (split.hpp); pieces > 1 asks for at least that
+    // many pieces of a large process, so that it uses several cores.
+    void load(const Image& im, unsigned pieces = 1);
     DeviceRun run(const RunOptions& opt);   // opt.threads is ignored: the engine has its cores
     std::string placement() const { return placement_; }
+    std::string split_report() const { return split_report_; }   // "" unless the loader split a process
 
 private:
     Transport& t_;
     EngineInfo info_;
     const Image* im_ = nullptr;
+    Image split_;   // the image loaded, when the loader split a process
     u64 nstate_ = 0;
-    std::string placement_;
+    std::string placement_, split_report_;
 };
 
 }  // namespace strachey

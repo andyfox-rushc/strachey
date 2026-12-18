@@ -49,6 +49,13 @@ Every representation is checked against its type when the source is elaborated, 
 
 **What a representation does today.** Residues are realised: every instance whose registers (its own, or those of processes it inlines) are `as rns(…)` is split by the proved decomposition (§5.4), exactly as `decompose u by {mod m₁, …}` in the source would split it, and the same restrictions apply. Asking for both on one instance is an error. The binary encodings do not change the graph or the image: every executor computes on exact values, and the encodings take effect in a native lowering.
 
+**Recovered ranges (M7).** A translated HDL design declares every register as `Bits[n]`. `ranges` (`strachey ranges`, `compile --ranges`) recovers the values each register and memory word can actually hold, by a sound, non-relational abstract interpretation of each process to a fixpoint. Each value is a finite set, or an interval once the set grows too large, and an interval that keeps growing is widened to the type. The inputs range over their types. Three rewrites follow:
+- A register with fewer values than its type gets their interval as its type.
+- A sparse register gets an enum of its values, decoded by a table where it is read. M5's `encode` can then choose its code.
+- A node that is constant in every reachable state becomes a constant, and a mux whose condition is fixed becomes its branch.
+
+The next value of a re-represented register is a `narrow` to its new type. That narrow is an obligation like any other: every executor checks it, and `prove` can discharge it. Since the recovery is sound, the obligations hold, and the design's outputs are unchanged.
+
 ## 3. Syntax (M1 fragment)
 
 ```
@@ -293,6 +300,7 @@ Instantiating a template copies its nodes into the heap, replacing `ARG` with th
 1. Verify the CRC.
 2. Re-check F1–F4 independently (as Strachey 0.1's C loader re-checked W1–W9).
 3. Place instances on cores. **This is load-time adaptation**, free to the engine, because by Theorem 4 instances are independent within a tick.
+   * *Splitting (M7).* The loader may split a process whose step does not fit one template of the engine, by locals or by arguments, and may split one further to use more cores. Each piece is a process that computes a subset of the registers. It reads the other pieces' registers through registered links (F3). By §4.2 these hold exactly the start-of-tick values the original step read, so every tick's outputs are unchanged. Each piece holds the cone of its own root atoms, so logic that two pieces need is in both. A memory, its writes and every root atom whose cone reads it stay in one piece. The pieces' instances are named `u#0`, `u#1`, …, which a failure message names in place of `u`. Image tools can do the same ahead of time (`strachey split`), and the result is an ordinary image.
 4. Size the heap. If the engine's heap cannot hold the worst-case tick (the image's declared bound), the load is refused with a message at the prompt, never silently.
 
 A canonical **text dump** (`strachey dump x.sti`) exists for diffing and review. It is part of the conformance tests.

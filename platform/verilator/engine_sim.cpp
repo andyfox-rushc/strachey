@@ -75,12 +75,13 @@ private:
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     if (argc < 2) {
-        std::fprintf(stderr, "usage: engine_sim x.sti [--ticks N] [--lanes N] [--seed N] [--mhz F] [--placement]\n");
+        std::fprintf(stderr, "usage: engine_sim x.sti [--ticks N] [--lanes N] [--seed N] [--mhz F] [--placement] [--pieces K]\n");
         return 2;
     }
     RunOptions o;
     double mhz = 100.0;
     bool show_placement = false;
+    unsigned pieces = 1;
     for (int i = 2; i < argc; ++i) {
         std::string a = argv[i];
         auto num = [&]() { return std::stoull(argv[++i]); };
@@ -89,6 +90,7 @@ int main(int argc, char** argv) {
         else if (a == "--seed" && i + 1 < argc) o.seed = num();
         else if (a == "--mhz" && i + 1 < argc) mhz = std::stod(argv[++i]);
         else if (a == "--placement") show_placement = true;
+        else if (a == "--pieces" && i + 1 < argc) pieces = static_cast<unsigned>(num());
         else if (a[0] == '+') continue;   // verilator plusargs
         else { std::fprintf(stderr, "engine_sim: unknown option %s\n", a.c_str()); return 2; }
     }
@@ -99,7 +101,7 @@ int main(int argc, char** argv) {
         auto top = std::make_unique<Vstrachey_engine>();
         Bus bus(top.get());
         Device dev(bus);
-        dev.load(im);
+        dev.load(im, pieces);
         if (show_placement) std::printf("%s", dev.placement().c_str());
         bus.profile_ = std::getenv("STRACHEY_PROFILE") != nullptr;
         DeviceRun r = dev.run(o);

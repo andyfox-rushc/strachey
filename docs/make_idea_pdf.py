@@ -246,7 +246,8 @@ def build(out):
                "original. M6 has platform layers for a DE10-Nano (Altera) and a Tang Primer 20K (Gowin), checked in "
                "simulation; their bitstreams are not yet built. M7, the HDL front end, is in progress: picorv32, a RISC-V "
                "core in Verilog, translated into Strachey gives the original RTL\u2019s checksums on the host, the Lean "
-               "oracle and the engine. Details are at the end.", callout))
+               "oracle and the engine; split into pieces, it runs on the AC701\u2019s engine and on several of its "
+               "cores, and range recovery narrows its registers with proved obligations. Details are at the end.", callout))
 
     s.append(P("Why", h2))
     s.append(table([
@@ -676,8 +677,13 @@ def build(out):
          "practical, the core\u2019s <font name='Mono'>and</font>, <font name='Mono'>or</font> and "
          "<font name='Mono'>xor</font> became bitwise on non-negative integers, with Lean proofs; "
          "<font name='Mono'>Bits</font> logic is then one node per operator. "
-         "<i>Still to do:</i> a board run (it needs a larger local heap than the AC701 build has), "
-         "splitting a large process across cores, and range recovery."],
+         "<b>Splitting:</b> the loader splits a process too large for the engine into pieces, each computing "
+         "some registers and reading the others\u2019 through registered links, so no output changes. picorv32 runs "
+         "on the AC701\u2019s sizes in 2 pieces, or in 3 on 3 cores at 2\u00d7 one core\u2019s speed (simulated). "
+         "<b>Range recovery:</b> an abstract interpretation finds each register\u2019s values; registers are "
+         "narrowed, a one-hot state becomes an enum, and constants fold (1,641 \u2192 1,599 nodes), each new "
+         "type a <font name='Mono'>narrow</font> obligation that Z3 proves. "
+         "<i>Still to do:</i> the run on the board itself, and several clock domains."],
     ], [TW * 0.24, TW * 0.76]))
 
     s.append(KeepTogether([P("M4 benchmark: ticks per second", h3),

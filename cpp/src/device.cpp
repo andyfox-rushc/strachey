@@ -1,4 +1,5 @@
 #include "strachey/device.hpp"
+#include "strachey/split.hpp"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -172,9 +173,35 @@ Device::Device(Transport& t) : t_(t) {
     info_.code_bits = w2 & 0xff; info_.root_bits = (w2 >> 8) & 0xff;
 }
 
-void Device::load(const Image& im) {
-    verify(im);
+void Device::load(const Image& im0, unsigned pieces) {
+    verify(im0);
     const EngineInfo& E = info_;
+    // load-time adaptation: a process larger than a template may be is split (split.hpp)
+    std::string split_report;
+    const Image* imp = &im0;
+    {
+        SplitOptions so;
+        so.max_locals = static_cast<u32>(std::min<u64>(u64(1) << E.heap_bits, 4095));
+        so.max_args = static_cast<u32>(u64(1) << E.arg_bits);
+        // more pieces duplicate more shared logic: ask for fewer while the code store overflows
+        auto code = [](const Image& m) {
+            u64 n = 0;
+            for (auto& tp : m.templates) n += tp.locals.size();
+            return n;
+        };
+        for (so.pieces = std::max(1u, std::min(pieces, static_cast<unsigned>(E.ncores)));; --so.pieces) {
+            if (fits(im0, so) && so.pieces == 1) break;
+            SplitResult r = split(im0, so);
+            if (so.pieces > 1 && code(r.image) > (u64(1) << E.code_bits)) continue;
+            if (r.changed) {
+                split_ = std::move(r.image);
+                imp = &split_;
+                split_report = r.report;
+            }
+            break;
+        }
+    }
+    const Image& im = *imp;
     auto fits = [&](u64 n, unsigned bits, const std::string& what) {
         if (n > (u64(1) << bits))
             throw Error("image does not fit this engine: " + what + " needs " + std::to_string(n) +
@@ -303,7 +330,8 @@ void Device::load(const Image& im) {
         fits(job.size(), std::min(E.job_bits, 16u), "job words on core " + std::to_string(c));
         for (u32 w = 0; w < job.size(); ++w) t_.write(reg::kJob + (c << 16) + w, job[w]);
     }
-    placement_ = pl.str();
+    placement_ = split_report + pl.str();
+    split_report_ = split_report;
     t_.write(reg::kNstate, nstate_);
     t_.write(reg::kNmem, s - nstate_);
     t_.write(reg::kNin, nin);

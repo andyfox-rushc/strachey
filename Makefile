@@ -51,7 +51,7 @@ m6: cpp verilator
 	tests/m6/run.sh
 
 m7: cpp verilator oracle
-	$(MAKE) -s -C platform/verilator build/engine_sim_big
+	$(MAKE) -s -C platform/verilator build/engine_sim_ac701 build/engine_sim_ac701l
 	tests/m7/run.sh
 
 m5: cpp verilator oracle

@@ -4,6 +4,8 @@
 #                  firmware (firmware/build/firmware.hex) in the monitor's RAM
 #   make analyse   utilisation and worst paths after placement only (out-analyse/)
 #   make program   load it over JTAG (the board's USB-JTAG or a Platform Cable)
+#   make bit-large out-large/strachey_ac701.bit: the large build (M7), CA=12 HA=11: a code store
+#                  of 4,096 nodes and 2,048 locals a template; make program-large loads it
 # Then, with the USB-UART attached to WSL (usbipd-win) as /dev/ttyUSB0:
 #   cpp/build/strachey term /dev/ttyUSB0             the prompt
 #   cpp/build/strachey run x.sti --device /dev/ttyUSB0
@@ -18,9 +20,15 @@ VRUN     = mkdir -p vbuild/tmp out && cd /mnt/c && cmd.exe /c "cd /d $(VWIN) && 
 
 bit:
 	$(MAKE) -C ../../firmware
-	$(call VRUN,build.tcl,-tclargs $(NCORES) $(CLK_MHZ) $(BAUD)) | tr -d '\r' | grep -E "STRACHEY_|ERROR|CRITICAL" ; true
+	$(call VRUN,build.tcl,-tclargs $(NCORES) $(CLK_MHZ) $(BAUD) 11 10 out) | tr -d '\r' | grep -E "STRACHEY_|ERROR|CRITICAL" ; true
 	cp vbuild/vivado.log out/
 	@grep STRACHEY_RESULT out/vivado.log || (echo "build failed: see out/vivado.log" && false)
+
+bit-large:
+	$(MAKE) -C ../../firmware
+	$(call VRUN,build.tcl,-tclargs $(NCORES) $(CLK_MHZ) $(BAUD) 12 11 out-large) | tr -d '\r' | grep -E "STRACHEY_|ERROR|CRITICAL" ; true
+	cp vbuild/vivado.log out-large/
+	@grep STRACHEY_RESULT out-large/vivado.log || (echo "build failed: see out-large/vivado.log" && false)
 
 # placement only: utilisation and the worst paths in out-analyse/ (no bitstream)
 analyse:
@@ -29,4 +37,7 @@ analyse:
 program:
 	$(call VRUN,program.tcl,) | tr -d '\r' | grep -E "STRACHEY_|ERROR" ; true
 
-.PHONY: bit program analyse
+program-large:
+	$(call VRUN,program.tcl,-tclargs $(call WIN,$(CURDIR)/out-large/strachey_ac701.bit)) | tr -d '\r' | grep -E "STRACHEY_|ERROR" ; true
+
+.PHONY: bit bit-large program program-large analyse

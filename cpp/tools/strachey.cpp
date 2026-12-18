@@ -16,6 +16,10 @@
 //   strachey repr     x.strachey [--top T]    representations and widths (declared or chosen)
 //   strachey verilog  a.v ... --top T [-o x.strachey] [--harness tb.cpp]
 //                                             an HDL design, through Yosys, as Strachey source (M7)
+//   strachey ranges   x.strachey|x.sg [--top T] [--abstract] [-o y.sg]
+//                                             range recovery and re-representation (M7)
+//   strachey split    x.sti [--locals N] [--args N] [--pieces K] [-o y.sti]
+//                                             cut large processes into pieces that fit (M7)
 //
 // Run options: --ticks N --lanes N --seed N --threads N --check --trace N
 #include <cstdio>
@@ -32,6 +36,8 @@
 #include "strachey/decompose.hpp"
 #include "strachey/encode.hpp"
 #include "strachey/hdl.hpp"
+#include "strachey/ranges.hpp"
+#include "strachey/split.hpp"
 #include "strachey/tabulate.hpp"
 #include "strachey/device.hpp"
 #include "strachey/image.hpp"
@@ -46,7 +52,8 @@ namespace {
 
 int usage() {
     std::fprintf(stderr,
-                 "usage: strachey compile x.strachey|x.sg [--top T] [--encode] [--tabulate] [-o x.sti]\n"
+                 "usage: strachey compile x.strachey|x.sg [--top T] [--ranges] [--encode] [--tabulate] [-o x.sti]\n"
+                 "       strachey ranges x.strachey|x.sg [--top T] [--abstract] [-o y.sg]\n"
                  "       strachey sg x.strachey|x.sg [--top T]      print the core graph\n"
                  "       strachey dump x.sti\n"
                  "       strachey repr x.strachey [--top T]      representations and widths\n"
@@ -54,7 +61,8 @@ int usage() {
                  "       strachey encode x.strachey|x.sg [--top T] [--as binary|gray|onehot] [-o y.sg] [--miter P -o m.sg]\n"
                  "       strachey tabulate x.strachey|x.sg [--top T] [--max W] [--budget W] [-o y.sg] [--miter P -o m.sg]\n"
                  "       strachey run x.sti [--ticks N] [--lanes N] [--seed N] [--threads N|auto] [--check] [--trace N]\n"
-                 "       strachey run x.sti --device PATH [--baud B] [--ticks N] [--lanes N] [--seed N]\n"
+                 "       strachey run x.sti --device PATH [--baud B] [--pieces K] [--ticks N] [--lanes N] [--seed N]\n"
+                 "       strachey split x.sti|x.strachey [--locals N] [--args N] [--pieces K] [-o y.sti]\n"
                  "       strachey prove x.sti [--bmc K] [--induction K] [--timeout S] [--emit FILE] [--z3 PATH]\n"
                  "       strachey verilog|vhdl a.v ... --top T [-P name=value] [--tie input=value] [-o x.strachey]\n"
                  "                [--harness tb.cpp] [--json netlist.json] [--yosys PATH]\n"
@@ -111,14 +119,20 @@ int main(int argc, char** argv) {
     try {
         if (cmd == "compile") {
             std::string out;
-            bool tab = false, enc = false;
+            bool tab = false, enc = false, rng = false;
             for (int i = 3; i < argc; ++i)
                 if (!std::strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
+                else if (!std::strcmp(argv[i], "--ranges")) rng = true;
                 else if (!std::strcmp(argv[i], "--tabulate")) tab = true;
                 else if (!std::strcmp(argv[i], "--encode")) enc = true;
                 else return usage();
             if (out.empty()) out = file.substr(0, file.rfind('.')) + ".sti";
             sg::Design dsg = design(file);
+            if (rng) {   // range recovery first: encode then sees the symbols, tabulate the ranges
+                RangesResult r = ranges(dsg);
+                std::fprintf(stderr, "%s", r.report.c_str());
+                dsg = std::move(r.design);
+            }
             if (enc) {   // state assignment first: tabulation then sees the codes
                 EncodeResult r = encode(dsg);
                 std::fprintf(stderr, "%s", r.report.c_str());
@@ -137,7 +151,7 @@ int main(int argc, char** argv) {
         } else if (cmd == "run") {
             RunOptions o;
             std::string device;
-            unsigned baud = 115200;
+            unsigned baud = 115200, pieces = 1;
             for (int i = 3; i < argc; ++i) {
                 std::string a = argv[i];
                 auto num = [&]() -> u64 {
@@ -151,6 +165,7 @@ int main(int argc, char** argv) {
                 else if (a == "--check") o.check_types = true;
                 else if (a == "--device" && i + 1 < argc) device = argv[++i];
                 else if (a == "--baud") baud = static_cast<unsigned>(num());
+                else if (a == "--pieces") pieces = static_cast<unsigned>(num());
                 else if (a == "--threads") {
                     if (i + 1 < argc && !std::strcmp(argv[i + 1], "auto")) { ++i; o.threads = std::thread::hardware_concurrency(); }
                     else o.threads = static_cast<unsigned>(num());
@@ -160,7 +175,8 @@ int main(int argc, char** argv) {
             if (!device.empty()) {
                 auto t = open_serial(device, baud);
                 Device dev(*t);
-                dev.load(im);
+                dev.load(im, pieces);
+                std::fprintf(stderr, "%s", dev.split_report().c_str());
                 DeviceRun r = dev.run(o);
                 if (r.failed) {
                     std::printf("FAILED at tick %llu lane %llu: %s\n", (unsigned long long)r.fail_tick,
@@ -184,6 +200,27 @@ int main(int argc, char** argv) {
             std::printf("checksum %016llx  ticks=%llu lanes=%llu seed=%llu  threads=%u  reductions=%llu  %.3fs\n",
                         (unsigned long long)r.checksum, (unsigned long long)o.ticks, (unsigned long long)o.lanes,
                         (unsigned long long)o.seed, o.threads, (unsigned long long)r.reductions, r.seconds);
+        } else if (cmd == "split") {
+            SplitOptions so;
+            std::string out;
+            for (int i = 3; i < argc; ++i) {
+                std::string a = argv[i];
+                auto num = [&]() -> u32 {
+                    if (i + 1 >= argc) throw Error("missing value for " + a);
+                    return static_cast<u32>(std::stoul(argv[++i]));
+                };
+                if (a == "--locals") so.max_locals = num();
+                else if (a == "--args") so.max_args = num();
+                else if (a == "--pieces") so.pieces = num();
+                else if (a == "-o" && i + 1 < argc) out = argv[++i];
+                else return usage();
+            }
+            if (out.empty()) out = file.substr(0, file.rfind('.')) + "_split.sti";
+            SplitResult r = split(load(file), so);
+            std::fprintf(stderr, "%s", r.changed ? r.report.c_str() : "split: every process fits; unchanged\n");
+            auto bytes = encode(r.image);
+            write_file(out, bytes);
+            std::printf("wrote %s (%zu bytes)\n", out.c_str(), bytes.size());
         } else if (cmd == "decompose") {
             std::string inst, out;
             std::vector<i64> by;
@@ -267,6 +304,24 @@ int main(int argc, char** argv) {
                 std::ofstream f(tb);
                 f << hdl::harness(t, g_top);
                 std::fprintf(stderr, "wrote %s (Verilator harness for the original RTL)\n", tb.c_str());
+            }
+        } else if (cmd == "ranges") {
+            RangesOptions o;
+            std::string out;
+            for (int i = 3; i < argc; ++i) {
+                std::string a = argv[i];
+                if (a == "--abstract") o.symbolic = false;
+                else if (a == "-o" && i + 1 < argc) out = argv[++i];
+                else return usage();
+            }
+            RangesResult r = ranges(design(file), o);
+            std::fprintf(stderr, "%s", r.report.c_str());
+            if (!out.empty()) {
+                std::ofstream f(out);
+                std::istringstream cs(r.report);
+                for (std::string line; std::getline(cs, line);) f << "# " << line << "\n";
+                f << sg::write(r.design);
+                std::fprintf(stderr, "wrote %s\n", out.c_str());
             }
         } else if (cmd == "encode") {
             EncodeOptions o;
